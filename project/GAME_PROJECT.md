@@ -18,6 +18,7 @@ All other UI, including buttons, menus, items, shops etc. is either layered on t
 # Art style of the game
 
 The art style is heavily inspired by the roguelite game "Die in the Dungeon" (can be found on Steam).
+Thick outlines, very reduced and limited color palette!
 
 The entire game is pixel art. All visual elements are pixel art of the same resolution. The aspect ratio of the game is locket at 16x9.
 The pixel art resolution that should be used results in the entire game screen being roughly this many pixels: to be determined. Animations consist either of a sequence of different
