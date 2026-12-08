@@ -32,3 +32,7 @@ The game is inspired by:
 
 - Slotbound (found on Steam)
 - Die in the Dungeon (also found on Steam)
+
+# Concept Art
+
+The folder /concept_art located next to this file holds concept art images that shall be used as a design, art and layout reference for this game.
