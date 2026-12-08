@@ -1,362 +1,245 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BattleSim, FIELD_H, FIELD_W, HOLE, ZONE, buildWave, entityBounds, render, type Entity } from "@/game/battle";
-import { CLASSES, DIFFICULTIES, RARITY_COLORS } from "@/game/data";
-import type { Action, RunState } from "@/game/run";
-import { stageDef, waveKind } from "@/game/run";
-import { sfx } from "@/game/sfx";
-import { absorbPreview } from "@/game/units";
-import { cn } from "@/utils/cn";
-import { PixelIcon } from "./ui";
-import bgForest from "@/assets/bg_forest.jpg";
-import bgCave from "@/assets/bg_cave.jpg";
-import bgHell from "@/assets/bg_hell.jpg";
+import { useEffect, useRef } from "react";
+import type { GameState } from "../game/engine";
+import { STAGES, type StageDef } from "../game/data";
+import { drawBar, drawNumber, drawSprite, getSprite } from "../game/sprites";
 
-const BG: Record<string, string> = { forest: bgForest, cave: bgCave, hell: bgHell };
+const W = 320;
+const H = 180;
 
-interface Drag {
-  uid: number;
-  x: number;
-  y: number;
-  ox: number;
-  oy: number;
-  moved: boolean;
-  startX: number;
-  startY: number;
+/* ---------------------------------------------------------------
+   procedural pixel background — bricks, arches, torches, fog
+---------------------------------------------------------------- */
+function drawBackground(ctx: CanvasRenderingContext2D, st: StageDef, t: number) {
+  ctx.fillStyle = st.wall;
+  ctx.fillRect(0, 0, W, H);
+
+  // brick wall
+  for (let y = 0; y < 152; y += 10) {
+    const off = (y / 10) % 2 ? 8 : 0;
+    for (let x = -16; x < W + 16; x += 16) {
+      const v = ((x * 7 + y * 13) % 5) / 5;
+      ctx.fillStyle = v > 0.62 ? st.wall2 : st.wall;
+      ctx.fillRect(x + off, y, 15, 9);
+      ctx.fillStyle = "rgba(0,0,0,0.22)";
+      ctx.fillRect(x + off, y + 9, 15, 1);
+      ctx.fillRect(x + off + 15, y, 1, 10);
+    }
+  }
+
+  // far arches
+  for (const ax of [96, 196]) {
+    ctx.fillStyle = st.floorDark;
+    ctx.fillRect(ax, 62, 34, 90);
+    ctx.fillRect(ax + 4, 52, 26, 12);
+    ctx.fillRect(ax + 8, 46, 18, 8);
+    ctx.fillStyle = st.wall;
+    ctx.fillRect(ax + 6, 70, 22, 82);
+    ctx.fillStyle = st.fog;
+    ctx.globalAlpha = 0.1;
+    ctx.fillRect(ax + 6, 70, 22, 82);
+    ctx.globalAlpha = 1;
+  }
+
+  // stalactites
+  for (let i = 0; i < 9; i++) {
+    const x = 8 + i * 36;
+    const h = 8 + ((i * 37) % 18);
+    for (let s = 0; s < h; s += 2) {
+      ctx.fillStyle = s % 4 === 0 ? st.floorDark : st.wall2;
+      ctx.fillRect(x - s / 4, s, 3 + s / 2, 2);
+    }
+  }
+
+  // floor
+  ctx.fillStyle = st.floor;
+  ctx.fillRect(0, 152, W, H - 152);
+  ctx.fillStyle = st.floorDark;
+  for (let y = 152; y < H; y += 6) {
+    for (let x = 0; x < W; x += 4) {
+      if ((x / 4 + y / 6) % 3 === 0) ctx.fillRect(x, y, 3, 1);
+    }
+  }
+  for (let x = 0; x < W; x += 22) ctx.fillRect(x, 152, 1, H - 152);
+  ctx.fillStyle = "rgba(0,0,0,0.35)";
+  ctx.fillRect(0, 152, W, 2);
+
+  // torches
+  for (const tx of [64, 246]) {
+    ctx.fillStyle = "#241C19";
+    ctx.fillRect(tx, 74, 2, 26);
+    ctx.fillRect(tx - 3, 98, 8, 3);
+    const fl = Math.floor(t * 8 + tx) % 3;
+    ctx.fillStyle = "#8A5F1B";
+    ctx.fillRect(tx - 3, 62, 8, 12);
+    ctx.fillStyle = "#F2B33D";
+    ctx.fillRect(tx - 2, 64 + fl, 6, 10 - fl);
+    ctx.fillStyle = "#F2E4C9";
+    ctx.fillRect(tx, 68 + fl, 2, 5);
+    ctx.fillStyle = "rgba(242,179,61,0.10)";
+    ctx.fillRect(tx - 22, 50, 46, 60);
+  }
+
+  // gate / base on the far left
+  ctx.fillStyle = "#241C19";
+  ctx.fillRect(0, 74, 34, 86);
+  ctx.fillStyle = st.floorDark;
+  ctx.fillRect(4, 86, 26, 74);
+  ctx.fillStyle = st.wall2;
+  for (let y = 78; y < 96; y += 6) ctx.fillRect(2, y, 30, 5);
+  ctx.fillStyle = st.accent;
+  ctx.globalAlpha = 0.35;
+  ctx.fillRect(8, 100, 18, 50);
+  ctx.globalAlpha = 1;
+
+  // fog
+  ctx.fillStyle = st.fog;
+  ctx.globalAlpha = 0.07;
+  for (let y = 0; y < H; y += 3) ctx.fillRect(0, y, W, 1);
+  ctx.globalAlpha = 1;
 }
 
-export function Battlefield({ s, dispatch }: { s: RunState; dispatch: (a: Action) => void }) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const simRef = useRef<BattleSim>(new BattleSim());
-  const stateRef = useRef(s);
-  stateRef.current = s;
-  const [hover, setHover] = useState<{ e: Entity; x: number; y: number } | null>(null);
-  const dragRef = useRef<Drag | null>(null);
-  const [drag, setDrag] = useState<Drag | null>(null);
-  const [dropTarget, setDropTarget] = useState<number | null>(null);
-  const [overHole, setOverHole] = useState(false);
-  const startedWave = useRef(0);
-  const seenFx = useRef(new Set<string>());
-  const [banner, setBanner] = useState<{ text: string; sub: string; color: string; stamp: number } | null>(null);
-  const stage = stageDef(s.stageId);
-  const bgImg = useMemo(() => {
-    const img = new Image();
-    img.src = BG[stage.bg];
-    return img;
-  }, [stage.bg]);
+function drawShadow(ctx: CanvasRenderingContext2D, x: number, y: number, w: number) {
+  ctx.fillStyle = "rgba(0,0,0,0.34)";
+  ctx.fillRect(Math.round(x - w / 2), Math.round(y + 1), w, 3);
+}
 
-  const ctxFor = useCallback((st: RunState) => ({ items: st.items, cores: st.cores, units: st.units }), []);
+/* ---------------------------------------------------------------
+   main draw
+---------------------------------------------------------------- */
+function draw(ctx: CanvasRenderingContext2D, g: GameState) {
+  const st = STAGE_CACHE[g.stageIdx] ?? STAGE_CACHE[0];
+  const w = g.world;
+  const t = w.time;
 
-  // Prep sync
-  useEffect(() => {
-    if (s.phase === "battle") return;
-    simRef.current.syncPrep(s.units, ctxFor(s));
-  }, [s.units, s.items, s.cores, s.phase, ctxFor]);
+  ctx.imageSmoothingEnabled = false;
+  ctx.clearRect(0, 0, W, H);
+  ctx.save();
+  if (w.shake > 0.01) {
+    const s = w.shake * 5;
+    ctx.translate(Math.round((Math.random() - 0.5) * s), Math.round((Math.random() - 0.5) * s));
+  }
 
-  // Summon FX
-  useEffect(() => {
-    for (const fx of s.summonFx) {
-      const key = `${fx.uid}:${fx.stamp}`;
-      if (seenFx.current.has(key)) continue;
-      seenFx.current.add(key);
-      const u = s.units.find((x) => x.uid === fx.uid);
-      if (u) simRef.current.spawnEffect(u.x, u.y, RARITY_COLORS[u.rarity]);
-    }
-  }, [s.summonFx, s.units]);
+  drawBackground(ctx, st, t);
 
-  // Battle start
-  useEffect(() => {
-    if (s.phase !== "battle" || startedWave.current === s.wave) return;
-    startedWave.current = s.wave;
-    const sim = simRef.current;
-    const spawns = buildWave(stage, s.wave, s.difficulty, s.totalWaves);
-    sim.onGold = (n) => dispatch({ type: "ADD_GOLD", amount: n });
-    sim.onEnd = (r) => {
-      if (r.won) sfx.win();
-      else sfx.lose();
-      dispatch({ type: "BATTLE_END", result: r });
-    };
-    sim.start(s.units, ctxFor(s), spawns, { cores: s.cores, items: s.items });
-    sfx.battle();
-    const kind = waveKind(s.wave, s.totalWaves);
-    setBanner({
-      text: kind === "boss" ? "BOSS WAVE" : kind === "judgment" ? "JUDGMENT WAVE" : `WAVE ${s.wave}`,
-      sub: kind === "boss" ? "Defeat the boss or the run ends!" : kind === "judgment" ? "No lives are spent here — lose and the run ends." : `${spawns.length} enemies approach`,
-      color: kind === "boss" ? "#ff5a5a" : kind === "judgment" ? "#c084fc" : "#f3cf5a",
-      stamp: Date.now(),
+  // enemies
+  const sorted = [...w.enemies].sort((a, b) => a.y - b.y);
+  for (const e of sorted) {
+    const name = `enemy_${e.kind}`;
+    const img = getSprite(name);
+    const px = Math.round(e.x - img.width / 2);
+    const py = Math.round(e.y - img.height + 6);
+    drawShadow(ctx, e.x, e.y + 2, img.width - 2);
+    const bob = Math.sin(t * 4 + e.id) * 1.2;
+    drawSprite(ctx, name, px + (e.swing > 0.5 ? -3 : 0), py + bob, {
+      flip: true,
+      tint: e.flash > 0.05 ? "#FFFFFF" : undefined,
+      alpha: e.stun > 0 ? 0.75 : 1,
     });
-    setHover(null);
-  }, [s.phase, s.wave, s.units, s.difficulty, s.totalWaves, s.cores, s.items, stage, dispatch, ctxFor]);
+    const barW = e.kind === "boss" ? 30 : 16;
+    drawBar(
+      ctx,
+      Math.round(e.x - barW / 2),
+      py - 5,
+      barW,
+      3,
+      e.hp / e.maxHp,
+      e.kind === "boss" ? "#B23A2E" : "#E2705C",
+    );
+  }
 
-  useEffect(() => {
-    if (s.phase !== "battle") startedWave.current = 0;
-  }, [s.phase]);
+  // units
+  for (const u of [...w.units].sort((a, b) => a.y - b.y)) {
+    const name = u.branch ? `unit_${u.cls}` : `unit_${u.cls}`;
+    const img = getSprite(name);
+    const px = Math.round(u.x - img.width / 2 + (u.swing > 0.5 ? 3 : 0));
+    const py = Math.round(u.y - img.height + 6 + Math.sin(u.bob) * 1.1 + u.summon * 10);
+    drawShadow(ctx, u.x, u.y + 2, img.width - 2);
+    if (u.summon > 0.25) {
+      ctx.fillStyle = "#F2B33D";
+      ctx.globalAlpha = u.summon * 0.5;
+      ctx.fillRect(px - 2, py - 2, img.width + 4, img.height + 4);
+      ctx.globalAlpha = 1;
+    }
+    drawSprite(ctx, name, px, py, { tint: u.flash > 0.05 ? "#FFFFFF" : undefined });
+    if (u.stars > 1) {
+      for (let i = 0; i < u.stars; i++) {
+        drawSprite(ctx, "icon_star", px - 2 + i * 5, py - 6, { alpha: 1 });
+      }
+    }
+    const barW = 16;
+    drawBar(ctx, Math.round(u.x - barW / 2), py - (u.stars > 1 ? 12 : 5), barW, 3, u.hp / u.maxHp, "#4E9E6A");
+  }
 
-  // Render loop
+  // projectiles
+  for (const p of w.projectiles) {
+    if (p.kind === "arrow") {
+      ctx.fillStyle = "#8A6A4A";
+      ctx.fillRect(Math.round(p.x), Math.round(p.y), 7, 1);
+      ctx.fillStyle = "#E8E8F0";
+      ctx.fillRect(Math.round(p.x) + 6, Math.round(p.y), 2, 1);
+    } else if (p.kind === "bolt") {
+      ctx.fillStyle = "#7B57C4";
+      ctx.fillRect(Math.round(p.x) - 2, Math.round(p.y) - 2, 5, 5);
+      ctx.fillStyle = "#6FC7D8";
+      ctx.fillRect(Math.round(p.x) - 1, Math.round(p.y) - 1, 3, 3);
+    } else {
+      ctx.fillStyle = "#C9B08A";
+      ctx.fillRect(Math.round(p.x), Math.round(p.y), 9, 2);
+    }
+  }
+
+  // floaters
+  for (const f of w.floaters) {
+    ctx.globalAlpha = Math.min(1, f.life * 1.6);
+    drawNumber(ctx, f.text, f.x, f.y, f.color, f.scale, true);
+    ctx.globalAlpha = 1;
+  }
+
+  ctx.restore();
+
+  // full-screen flash
+  if (w.flash > 0.01) {
+    ctx.fillStyle = "#F2B33D";
+    ctx.globalAlpha = Math.min(0.85, w.flash * 0.8);
+    ctx.fillRect(0, 0, W, H);
+    ctx.globalAlpha = 1;
+  }
+}
+
+const STAGE_CACHE: StageDef[] = STAGES;
+
+export function setStages(_s: StageDef[]) {
+  /* stages are static; kept for parity with the original clone */
+}
+
+export function Battlefield({
+  gameRef,
+  banner,
+}: {
+  gameRef: React.RefObject<GameState | null>;
+  banner?: React.ReactNode;
+}) {
+  const ref = useRef<HTMLCanvasElement>(null);
+
   useEffect(() => {
     let raf = 0;
-    let last = performance.now();
-    let time = 0;
     const loop = () => {
+      const g = gameRef.current;
+      const canvas = ref.current;
+      if (canvas && g) {
+        const ctx = canvas.getContext("2d");
+        if (ctx) draw(ctx, g);
+      }
       raf = requestAnimationFrame(loop);
-      const now = performance.now();
-      const dt = Math.min(0.05, (now - last) / 1000);
-      last = now;
-      time += dt;
-      const st = stateRef.current;
-      const sim = simRef.current;
-      if (!st.paused) {
-        if (sim.mode === "battle") {
-          let remaining = dt * st.speed;
-          while (remaining > 0) {
-            const step = Math.min(1 / 60, remaining);
-            sim.step(step);
-            remaining -= step;
-          }
-        } else sim.step(dt);
-      }
-      const cv = canvasRef.current;
-      if (!cv) return;
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      if (cv.width !== FIELD_W * dpr) {
-        cv.width = FIELD_W * dpr;
-        cv.height = FIELD_H * dpr;
-      }
-      const ctx = cv.getContext("2d")!;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const d = dragRef.current;
-      render(ctx, sim, {
-        bg: bgImg,
-        mode: st.phase === "battle" ? "battle" : "prep",
-        selectedUid: st.selectedUid,
-        hoverUid: hoverRef.current,
-        drag: d && d.moved ? { uid: d.uid, x: d.x, y: d.y } : null,
-        dropTarget: dropRef.current,
-        overHole: holeRef.current,
-        time,
-        tint: stage.tint,
-      });
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [bgImg, stage.tint]);
-
-  const hoverRef = useRef<number | null>(null);
-  const dropRef = useRef<number | null>(null);
-  const holeRef = useRef(false);
-
-  const toField = (ev: React.PointerEvent) => {
-    const r = canvasRef.current!.getBoundingClientRect();
-    return { x: ((ev.clientX - r.left) / r.width) * FIELD_W, y: ((ev.clientY - r.top) / r.height) * FIELD_H };
-  };
-
-  const hitTest = (x: number, y: number, excludeUid?: number): Entity | null => {
-    const ents = simRef.current.entities.filter((e) => !e.dead && e.uid !== excludeUid);
-    let best: Entity | null = null;
-    for (const e of ents) {
-      const b = entityBounds(e);
-      if (x >= b.x - 6 && x <= b.x + b.w + 6 && y >= b.y - 10 && y <= e.y + 10) {
-        if (!best || e.y > best.y) best = e;
-      }
-    }
-    return best;
-  };
-
-  const onDown = (ev: React.PointerEvent) => {
-    const { x, y } = toField(ev);
-    const e = hitTest(x, y);
-    if (s.phase !== "prep") return;
-    if (e && e.uid !== undefined) {
-      dispatch({ type: "SELECT", uid: e.uid });
-      sfx.click();
-      const d: Drag = { uid: e.uid, x, y, ox: x - e.x, oy: y - e.y, moved: false, startX: x, startY: y };
-      dragRef.current = d;
-      setDrag(d);
-      (ev.target as HTMLElement).setPointerCapture(ev.pointerId);
-    } else {
-      dispatch({ type: "SELECT", uid: null });
-    }
-  };
-
-  const onMove = (ev: React.PointerEvent) => {
-    const { x, y } = toField(ev);
-    const d = dragRef.current;
-    if (d) {
-      if (!d.moved && Math.hypot(x - d.startX, y - d.startY) > 4) d.moved = true;
-      d.x = x - d.ox;
-      d.y = y - d.oy;
-      setDrag({ ...d });
-      if (d.moved) {
-        const t = hitTest(x, y, d.uid);
-        const tu = t && t.uid !== undefined ? t.uid : null;
-        dropRef.current = tu;
-        setDropTarget(tu);
-        const oh = Math.hypot(x - HOLE.x, y - HOLE.y) < HOLE.r + 14;
-        holeRef.current = oh;
-        setOverHole(oh);
-      }
-      return;
-    }
-    const e = hitTest(x, y);
-    hoverRef.current = e?.uid ?? null;
-    setHover(e ? { e, x, y } : null);
-  };
-
-  const endDrag = () => {
-    const d = dragRef.current;
-    if (!d) return;
-    const sim = simRef.current;
-    if (d.moved) {
-      const target = dropRef.current;
-      if (target !== null) {
-        const src = s.units.find((u) => u.uid === d.uid);
-        const tgt = s.units.find((u) => u.uid === target);
-        if (src && tgt) {
-          sim.absorbEffect(d.x, d.y, tgt.x, tgt.y, RARITY_COLORS[src.rarity]);
-          sfx.absorb();
-          dispatch({ type: "ABSORB", target, source: d.uid });
-        }
-      } else if (holeRef.current) {
-        sfx.coin();
-        dispatch({ type: "DISMISS", uid: d.uid });
-      } else {
-        const nx = Math.max(ZONE.x1 + 16, Math.min(ZONE.x2 - 16, d.x));
-        const ny = Math.max(ZONE.y1 + 8, Math.min(ZONE.y2 - 4, d.y));
-        dispatch({ type: "MOVE_UNIT", uid: d.uid, x: nx, y: ny });
-      }
-    }
-    dragRef.current = null;
-    dropRef.current = null;
-    holeRef.current = false;
-    setDrag(null);
-    setDropTarget(null);
-    setOverHole(false);
-  };
-
-  const kind = waveKind(s.wave, s.totalWaves);
-  const canStart = s.phase === "prep" && s.units.length > 0 && !s.pendingRoll && !s.coreOffer && !s.promotionQueue.length && !s.pendingBan;
-  const over = s.units.length > s.capacity;
-  const dragSrc = drag && drag.moved ? s.units.find((u) => u.uid === drag.uid) : undefined;
-  const dropUnit = dropTarget !== null ? s.units.find((u) => u.uid === dropTarget) : undefined;
-  const preview = dragSrc && dropUnit ? absorbPreview(dropUnit, dragSrc, s.cores.includes("spareparts") ? 1 : 0) : null;
+  }, [gameRef]);
 
   return (
-    <div className="relative select-none" style={{ width: FIELD_W, height: FIELD_H }}>
-      <canvas
-        ref={canvasRef}
-        style={{ width: FIELD_W, height: FIELD_H, display: "block", cursor: drag?.moved ? "grabbing" : hover?.e.uid !== undefined && s.phase === "prep" ? "grab" : "default", boxShadow: "0 0 0 2px #0b0810, inset 0 0 0 2px #5a4a3a" }}
-        onPointerDown={onDown}
-        onPointerMove={onMove}
-        onPointerUp={endDrag}
-        onPointerCancel={endDrag}
-        onPointerLeave={() => {
-          if (!dragRef.current) {
-            setHover(null);
-            hoverRef.current = null;
-          }
-        }}
-      />
-
-      {/* top-right: capacity */}
-      <div className={cn("panel absolute right-3 top-3 flex items-center gap-2 px-3 py-1.5", over && "pulse-red")}>
-        <PixelIcon icon="flag" size={14} />
-        <span className="font-pixel text-[9px]" style={{ color: over ? "#ff8a8a" : "#fff3d6" }}>
-          UNITS {s.units.length}/{s.capacity}
-        </span>
-      </div>
-
-      {/* stage label */}
-      <div className="absolute left-1/2 top-3 -translate-x-1/2 text-center">
-        <div className="font-pixel text-outline text-[10px]" style={{ color: stage.tint }}>
-          {stage.name.toUpperCase()}
-        </div>
-        <div className="font-pixel text-outline mt-1 text-[8px] text-[#fff3d6]">
-          WAVE {s.wave}/{s.totalWaves} · {DIFFICULTIES[s.difficulty].name.toUpperCase()}
-        </div>
-      </div>
-
-      {/* wave banner */}
-      {banner && Date.now() - banner.stamp < 2600 && (
-        <div key={banner.stamp} className="pointer-events-none absolute inset-x-0 top-[38%] flex flex-col items-center" style={{ animation: "popin 300ms ease-out both" }}>
-          <div className="font-pixel text-outline text-[30px]" style={{ color: banner.color }}>
-            {banner.text}
-          </div>
-          <div className="font-body text-outline mt-2 text-[16px] text-[#fff3d6]">{banner.sub}</div>
-        </div>
-      )}
-
-      {/* absorb preview */}
-      {preview && dropUnit && dragSrc && (
-        <div className="panel pointer-events-none absolute left-1/2 top-16 -translate-x-1/2 px-3 py-2 text-center">
-          <div className="font-pixel text-[8px] text-[#4ec46a]">ABSORB {CLASSES[dragSrc.classId].name.toUpperCase()} → {CLASSES[dropUnit.classId].name.toUpperCase()}</div>
-          <div className="font-body mt-1 text-[14px] text-[#fff3d6]">
-            LV {dropUnit.level} → <span className="font-bold text-[#ffd166]">LV {dropUnit.level + preview.levels}</span>
-            <span className="ml-3 text-[#c084fc]">+ Imprint: {preview.imprint.charAt(0).toUpperCase() + preview.imprint.slice(1)} {["I", "II", "III", "IV", "V"][preview.imprintLevel - 1]}</span>
-          </div>
-        </div>
-      )}
-      {overHole && dragSrc && (
-        <div className="panel pointer-events-none absolute left-1/2 top-16 -translate-x-1/2 px-3 py-2 text-center">
-          <div className="font-pixel text-[8px] text-[#ff8a8a]">DISMISS {CLASSES[dragSrc.classId].name.toUpperCase()}</div>
-          <div className="font-body mt-1 text-[14px] text-[#fff3d6]">Refund {20 * dragSrc.level} gold</div>
-        </div>
-      )}
-
-      {/* hover tooltip */}
-      {hover && !drag && (
-        <div className="panel pointer-events-none absolute z-10 px-2 py-1" style={{ left: Math.min(FIELD_W - 170, hover.x + 14), top: Math.max(8, hover.y - 70) }}>
-          <div className="font-pixel text-[8px]" style={{ color: hover.e.side === "ally" ? (hover.e.rarity ? RARITY_COLORS[hover.e.rarity] : "#fff") : "#ff8a8a" }}>
-            {hover.e.name.toUpperCase()}
-            {hover.e.level ? ` LV${hover.e.level}` : ""}
-          </div>
-          <div className="font-body text-[12px] text-[#e8dcc8]">
-            HP {Math.max(0, Math.round(hover.e.hp))}/{hover.e.maxHp} · ATK {hover.e.st.atk} · DEF {hover.e.st.def}
-          </div>
-          {hover.e.side === "ally" && s.phase === "prep" && <div className="font-body text-[11px] text-[#9a8a7a]">Drag to move · drop on a unit to absorb</div>}
-        </div>
-      )}
-
-      {/* bottom-right controls */}
-      <div className="absolute bottom-3 right-3 flex items-end gap-2">
-        {s.phase === "battle" ? (
-          <div className="panel flex items-center gap-1 p-1.5">
-            <span className="mr-1 font-pixel text-[7px] text-[#9a8a7a]">SPEED</span>
-            {([1, 2, 3] as const).map((sp) => (
-              <button key={sp} disabled={sp > s.maxSpeed} onClick={() => dispatch({ type: "SET_SPEED", speed: sp })} className={cn("btn h-7 w-9 text-[9px]", s.speed === sp ? "btn-gold" : "btn-dark")} title={sp > s.maxSpeed ? "Unlock x3 in Upgrades" : ""}>
-                x{sp}
-              </button>
-            ))}
-            <button onClick={() => dispatch({ type: "TOGGLE_PAUSE" })} className="btn btn-dark ml-1 h-7 w-9 text-[9px]">
-              {s.paused ? "▶" : "II"}
-            </button>
-          </div>
-        ) : (
-          <button
-            disabled={!canStart}
-            onClick={() => {
-              sfx.click();
-              dispatch({ type: "START_BATTLE" });
-            }}
-            className={cn("btn h-14 gap-3 px-5 text-[12px]", kind === "boss" ? "btn-red" : kind === "judgment" ? "btn-purple" : "btn-green")}
-            title="Start battle (Enter)"
-          >
-            <PixelIcon icon="skull" size={26} />
-            <span className="flex flex-col items-start gap-1">
-              <span>BATTLE</span>
-              <span className="text-[7px] opacity-80">{kind === "boss" ? "BOSS WAVE" : kind === "judgment" ? "JUDGMENT" : `WAVE ${s.wave}`}</span>
-            </span>
-          </button>
-        )}
-      </div>
-      {s.phase === "prep" && s.units.length === 0 && (
-        <div className="pointer-events-none absolute bottom-6 left-1/2 -translate-x-1/2 text-center">
-          <div className="font-pixel text-outline blink text-[9px] text-[#ffd166]">◀ SPIN THE REELS TO SUMMON UNITS</div>
-        </div>
-      )}
-      {s.paused && (
-        <div className="absolute inset-0 flex items-center justify-center bg-black/50">
-          <div className="font-pixel text-outline text-[28px] text-[#fff3d6]">PAUSED</div>
-        </div>
-      )}
+    <div className="relative w-full overflow-hidden bg-ink" style={{ aspectRatio: "16 / 9" }}>
+      <canvas ref={ref} width={W} height={H} className="absolute inset-0 h-full w-full" />
+      {banner}
     </div>
   );
 }
