@@ -1,122 +1,158 @@
 import { useEffect, useRef, type RefObject } from "react";
-import { blit, frameOf } from "../game/art";
-import { bossName, CLASSES, STAGES } from "../game/data";
-import type { Enemy, GameState, Unit } from "../game/engine";
-import { drawNumber } from "../game/digits";
+import { GAME_H, GAME_W, blit, frameOf } from "../game/art";
+import { RARITIES, STAGES, type ArenaId } from "../game/data";
+import { defOf, type Enemy, type GameState, type Projectile, type Unit } from "../game/engine";
 
-const W = 190;
-const H = 130;
-const screenX = (x: number) => Math.round(x * W / 320);
-const footY = (y: number) => Math.round(93 + (y - 142) * 0.85);
+const INK = "#181425";
+const SMALL = "8px Silk";
+const BIG = "18.6667px Jersey";
+
+/** Pixel-font text with a 1px ink outline, snapped to whole pixels so it stays on the art grid. */
+function text(ctx: CanvasRenderingContext2D, value: string, x: number, y: number, color: string, font = SMALL) {
+  ctx.font = font;
+  ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
+  const left = Math.round(x - ctx.measureText(value).width / 2);
+  const base = Math.round(y);
+  ctx.fillStyle = INK;
+  for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1], [0, 2], [-1, 2], [1, 2]]) ctx.fillText(value, left + dx, base + dy);
+  ctx.fillStyle = color;
+  ctx.fillText(value, left, base);
+}
 
 function shadow(ctx: CanvasRenderingContext2D, x: number, y: number, w: number) {
-  ctx.fillStyle = "#231e283e";
+  ctx.fillStyle = "#18142566";
   ctx.fillRect(x - w + 2, y - 2, w * 2 - 4, 4);
   ctx.fillRect(x - w, y - 1, w * 2, 2);
 }
 
-function lifeBar(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, value: number, color: string) {
-  ctx.fillStyle = "#302e35";
-  ctx.fillRect(x, y, w, 3);
+function bar(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, value: number, color: string) {
+  ctx.fillStyle = INK;
+  ctx.fillRect(x, y, w, 4);
+  ctx.fillStyle = "#3a4466";
+  ctx.fillRect(x + 1, y + 1, w - 2, 2);
   ctx.fillStyle = color;
-  ctx.fillRect(x + 1, y + 1, Math.max(0, Math.round((w - 2) * value)), 1);
+  ctx.fillRect(x + 1, y + 1, Math.max(0, Math.ceil((w - 2) * Math.min(1, value))), 2);
 }
 
-function motes(ctx: CanvasRenderingContext2D, clock: number, map: string) {
-  if (map === "forest" || map === "canyon") {
-    for (let i = 0; i < 12; i++) {
-      const xx = Math.floor((194 + i * 37 - (clock * (3 + i % 4)) % 194) % 194);
-      const yy = Math.floor(65 + (i * 17) % 55 + Math.sin(clock * 0.7 + i) * 4);
-      ctx.fillStyle = map === "forest" ? (i % 3 ? "#e7e2aeaa" : "#fcf1ceaa") : "#e4bc8a9f";
-      if (yy > 82 && (i + Math.floor(clock / 2)) % 5 !== 0) ctx.fillRect(xx, yy, i % 5 ? 1 : 2, 1);
-    }
+function ring(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, color: string) {
+  ctx.fillStyle = color;
+  ctx.fillRect(x - w + 3, y - 3, w * 2 - 6, 1);
+  ctx.fillRect(x - w + 3, y + 3, w * 2 - 6, 1);
+  ctx.fillRect(x - w, y - 1, 1, 3);
+  ctx.fillRect(x + w - 1, y - 1, 1, 3);
+  ctx.fillRect(x - w + 1, y - 2, 2, 1);
+  ctx.fillRect(x + w - 3, y - 2, 2, 1);
+  ctx.fillRect(x - w + 1, y + 2, 2, 1);
+  ctx.fillRect(x + w - 3, y + 2, 2, 1);
+}
+
+const MOTES: Record<ArenaId, { colors: string[]; rise: number }> = {
+  temple: { colors: ["#fee761", "#ffffff"], rise: 0 },
+  burrow: { colors: ["#ead4aa", "#e4a672"], rise: -4 },
+  hive: { colors: ["#ffffff", "#fee761"], rise: 5 },
+  rotwood: { colors: ["#2ce8f5", "#f6757a"], rise: 6 },
+};
+
+function motes(ctx: CanvasRenderingContext2D, clock: number, map: ArenaId) {
+  const { colors, rise } = MOTES[map];
+  for (let i = 0; i < 16; i++) {
+    if ((i + Math.floor(clock * 1.5 + i * 0.3)) % 4 === 0) continue;
+    const x = Math.round((i * 67 + 23 + Math.sin(clock * 0.5 + i) * 8) % GAME_W);
+    const drift = (((i * 41 - clock * rise) % 120) + 120) % 120;
+    const y = Math.round(18 + drift + Math.sin(clock * 0.8 + i * 2) * 3);
+    ctx.fillStyle = colors[i % colors.length];
+    ctx.fillRect(x, y, 1, 1);
+  }
+}
+
+function drawUnit(ctx: CanvasRenderingContext2D, u: Unit, g: GameState, clock: number) {
+  const def = defOf(u);
+  const x = Math.round(u.x);
+  const y = Math.round(u.y);
+  const [, , fw, fh] = frameOf(def.sprite);
+  const battle = g.phase === "battle";
+  let frame = Math.floor(clock * 2.2 + u.id * 0.37) % 2 === 1 ? `${def.sprite}_b` : def.sprite;
+  let lift = 0;
+  if (battle && u.moving) {
+    // Frogs hop: squash on the ground, stretch in the air.
+    const hop = Math.abs(Math.sin(clock * 9 + u.id));
+    lift = Math.round(hop * 4);
+    frame = hop < 0.35 ? `${def.sprite}_b` : def.sprite;
+  }
+  shadow(ctx, x, y, Math.round(fw * 0.3));
+  if (g.selected === u.id) ring(ctx, x, y, Math.round(fw * 0.42), "#fee761");
+  if (u.summon > 0) {
+    const t = u.summon * 2;
+    ring(ctx, x, y, Math.round(8 + (1 - t) * 12), t > 0.4 ? "#ffffff" : "#fee761");
+    ctx.fillStyle = "#ffffff";
+    for (let i = 0; i < 6; i++) ctx.fillRect(x - 10 + i * 4, y - 4 - Math.round(16 * Math.abs(Math.sin(i * 5 + t * 3))), 1, 2);
+  }
+  blit(ctx, frame, x + (u.swing > 0.55 ? 3 : 0), y - lift, u.flash > 0.75);
+  const top = y - fh - lift;
+  if (u.heroId) {
+    // The hero carries a heart badge with a number, like a roguelite health counter.
+    blit(ctx, "icon_heart", x - 9, top - 1);
+    text(ctx, `${Math.ceil(u.hp)}`, x + 9, top - 5, "#ffffff", BIG);
   } else {
-    for (let i = 0; i < 18; i++) {
-      const x = Math.round((i * 67 + Math.sin(clock + i) * 2 + 190) % 190);
-      const y = Math.round(87 - ((clock * (3 + i % 4) + i * 13) % 75));
-      ctx.fillStyle = map === "cave" ? "#9fc2d06c" : "#ef93698c";
-      if ((i + Math.floor(clock * 2)) % 3) ctx.fillRect(x, y, 1, 1);
-    }
+    bar(ctx, x - 8, top - 5, 16, u.hp / u.maxHp, "#63c74d");
+    ctx.fillStyle = INK;
+    ctx.fillRect(x - 12, top - 5, 4, 4);
+    ctx.fillStyle = u.branch ? "#ffffff" : RARITIES[u.rarity].color;
+    ctx.fillRect(x - 11, top - 4, 2, 2);
   }
+  if (u.swing > 0.55 && !def.shot) slash(ctx, x + Math.round(fw / 2) + 3, y - Math.round(fh / 2), 1, u.swing > 0.78);
 }
 
-function ring(ctx: CanvasRenderingContext2D, x: number, y: number, time: number, color: string) {
-  const w = Math.round(8 + time * 9);
-  ctx.fillStyle = color;
-  ctx.fillRect(x - w + 5, y - 2, w * 2 - 10, 1);
-  ctx.fillRect(x - w + 5, y + 3, w * 2 - 10, 1);
-  ctx.fillRect(x - w, y, 3, 2);
-  ctx.fillRect(x + w - 3, y, 3, 2);
-  ctx.fillRect(x - w + 3, y - 1, 2, 1);
-  ctx.fillRect(x + w - 5, y - 1, 2, 1);
-  ctx.fillRect(x - w + 3, y + 2, 2, 1);
-  ctx.fillRect(x + w - 5, y + 2, 2, 1);
+function slash(ctx: CanvasRenderingContext2D, x: number, y: number, dir: number, bright: boolean) {
+  ctx.fillStyle = bright ? "#ffffff" : "#fee761";
+  ctx.fillRect(x, y - 5, 2, 2);
+  ctx.fillRect(x + dir * 2, y - 3, 2, 3);
+  ctx.fillRect(x + dir * 3, y, 2, 3);
+  ctx.fillRect(x + dir * 2, y + 3, 2, 2);
 }
 
-function character(
-  ctx: CanvasRenderingContext2D,
-  actor: Unit | Enemy,
-  g: GameState,
-  motion: number,
-) {
-  const unit = "cls" in actor;
-  const x = screenX(actor.x);
-  const y = footY(actor.y);
-  const busy = g.phase === "battle";
-  const boss = !unit && actor.kind === "boss";
-  if (x > W + 20) return;
-  const skirmish = busy && actor.swing > 0.48;
-  const bounce = Math.floor(motion * (busy ? 8 : 3) + actor.id * 0.62) % (busy ? 3 : 7) === 1;
-  const stride = busy && bounce && !boss && !skirmish;
-  const stage = STAGES[g.stageIdx];
-  const leader = boss ? bossName(stage, g.wave) : null;
-  const largeSprite = leader === "Bloodtail" ? "boss_bloodtail" : leader === "Beholder" ? "boss_beholder" : null;
-  const wildPack = stage.map === "canyon" && !unit && !boss && actor.kind !== "skeleton";
-  const baseSprite = unit ? CLASSES[actor.cls].unit : largeSprite ?? (wildPack ? "enemy_brute" : `enemy_${actor.kind}`);
-  const sprite = stride && !wildPack && (unit || (actor.kind !== "brute" && actor.kind !== "boss")) ? `${baseSprite}_walk` : baseSprite;
-  const size = largeSprite ? 1.25 : boss ? 1.7 : !unit && actor.kind === "brute" ? 1.2 : 1;
-  const head = Math.round(y - frameOf(sprite)[3] * size);
-  const selected = unit && g.selected === actor.id;
-  const outline = actor.flash > 0.65 ? "#ffead0" : selected ? "#f5dda1" : unit ? actor.branch?.color ?? {
-    normal: undefined, advanced: "#679b68", rare: "#6296bd", legendary: "#d9b469", prism: "#d680be",
-  }[actor.rarity] : undefined;
-
-  shadow(ctx, x, y, boss ? 17 : unit && actor.cls === "cavalry" ? 11 : 8);
-  if (selected) ring(ctx, x, y, 0.12, "#fae5a2");
-  if (unit && actor.summon > 0) {
-    const remaining = actor.summon * 2;
-    ring(ctx, x, y, 1 - remaining, remaining > 0.35 ? "#ffeab2" : "#d7b2689c");
-    ctx.fillStyle = "#fcedc5c4";
-    for (let i = 0; i < 6; i++) ctx.fillRect(x - 9 + i * 3, y - 3 - Math.round(11 * Math.abs(Math.sin(i * 5 + remaining * 3))), 1, 2);
+function drawBug(ctx: CanvasRenderingContext2D, e: Enemy, g: GameState, clock: number) {
+  const x = Math.round(e.x);
+  const y = Math.round(e.y);
+  const [, , fw, fh] = frameOf(e.sprite);
+  const boss = e.kind === "boss";
+  const hover = e.flying ? (boss ? 8 : 12) + Math.round(Math.sin(clock * 5 + e.id) * 2) : 0;
+  const beat = Math.floor(clock * (e.flying ? 8 : e.moving ? 6 : 2.2) + e.id * 0.61) % 2 === 1;
+  shadow(ctx, x, y, Math.round(fw * (e.flying ? 0.22 : 0.34)));
+  // A one-frame white flash on hit; even briefer for bosses, which are hit constantly and fill a fifth of the screen.
+  blit(ctx, beat ? `${e.sprite}_b` : e.sprite, x - (e.swing > 0.55 ? 3 : 0), y - hover, e.flash > (boss ? 0.92 : 0.75));
+  const top = y - hover - fh;
+  if (!boss && e.hp < e.maxHp) bar(ctx, x - 8, top - 5, 16, e.hp / e.maxHp, "#e43b44");
+  if (e.stun > 0 && g.phase === "battle") {
+    ctx.fillStyle = Math.floor(clock * 8) % 2 ? "#fee761" : "#ffffff";
+    ctx.fillRect(x - 6, top - 9, 2, 2);
+    ctx.fillRect(x + 4, top - 11, 2, 2);
+    ctx.fillRect(x - 1, top - 13, 2, 2);
   }
-  const hover = largeSprite === "boss_beholder" ? 8 + Math.round(Math.sin(motion * 3) * 2) : 0;
-  blit(ctx, sprite, x + (skirmish ? (unit ? 2 : -2) : 0), y - (bounce ? 1 : 0) - hover, size, outline);
-  if (unit || (!boss && actor.hp < actor.maxHp)) {
-    lifeBar(ctx, x - 5, head - 4, 11, actor.hp / actor.maxHp, unit ? "#91ce88" : "#d57369");
-    if (unit) {
-      ctx.fillStyle = "#76aec8";
-      ctx.fillRect(x - 4, head - 1, 4, 1);
-    }
-  }
-  if (skirmish && ((unit && !CLASSES[actor.cls].ranged) || !unit)) {
-    const dir = unit ? 1 : -1;
-    const arc = x + 10 * dir;
-    ctx.fillStyle = actor.swing > 0.76 ? "#ffedbb" : "#f5c988aa";
-    ctx.fillRect(arc + dir * 2, y - 11, 2, 1);
-    ctx.fillRect(arc + dir * 3, y - 9, 3, 1);
-    ctx.fillRect(arc + dir, y - 7, 2, 1);
-  }
+  if (e.swing > 0.55 && !e.ranged) slash(ctx, x - Math.round(fw / 2) - 5, y - hover - Math.round(fh / 2), -1, e.swing > 0.78);
 }
 
-function text(ctx: CanvasRenderingContext2D, value: string, x: number, y: number, color: string, size: number) {
-  ctx.font = `${size}px 'Cabinet Text', monospace`;
-  ctx.textAlign = "center";
-  ctx.fillStyle = "#251d29";
-  ctx.fillText(value, x - 1, y);
-  ctx.fillText(value, x + 1, y);
-  ctx.fillText(value, x, y + 1);
-  ctx.fillStyle = color;
-  ctx.fillText(value, x, y);
+function drawShot(ctx: CanvasRenderingContext2D, p: Projectile) {
+  const x = Math.round(p.x);
+  const y = Math.round(p.y);
+  const tip = p.dir > 0 ? 4 : -1;
+  ctx.fillStyle = INK;
+  if (p.kind === "bolt") {
+    ctx.fillRect(x - 3, y - 3, 7, 7);
+    ctx.fillStyle = "#0099db";
+    ctx.fillRect(x - 2, y - 2, 5, 5);
+    ctx.fillStyle = "#2ce8f5";
+    ctx.fillRect(x - 1, y - 1, 3, 3);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(x, y, 1, 1);
+    return;
+  }
+  ctx.fillRect(x - 2, y - 1, 7, 3);
+  ctx.fillStyle = p.kind === "sting" ? "#fee761" : p.kind === "arrow" ? "#ead4aa" : "#e43b44";
+  ctx.fillRect(x - 1, y, 5, 1);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(x - 1 + tip, y, 1, 1);
 }
 
 export function Battlefield({ gameRef }: { gameRef: RefObject<GameState> }) {
@@ -127,6 +163,9 @@ export function Battlefield({ gameRef }: { gameRef: RefObject<GameState> }) {
     if (!ctx) return;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
     ctx.imageSmoothingEnabled = false;
+    // Canvas text needs the pixel fonts loaded before the first banner or damage number.
+    void document.fonts?.load(SMALL);
+    void document.fonts?.load(BIG);
     let id = 0;
     let last = -Infinity;
     const paint = (now: number) => {
@@ -136,50 +175,52 @@ export function Battlefield({ gameRef }: { gameRef: RefObject<GameState> }) {
       const g = gameRef.current;
       const { world } = g;
       const clock = reduced.matches ? 0 : world.time;
-      ctx.clearRect(0, 0, W, H);
+      ctx.clearRect(0, 0, GAME_W, GAME_H);
       motes(ctx, clock, STAGES[g.stageIdx].map);
       ctx.save();
-      if (!reduced.matches && world.shake > 0.2) ctx.translate(Math.round(Math.sin(now) * world.shake * 2), 0);
+      if (!reduced.matches && world.shake > 0.2) ctx.translate(Math.round(Math.sin(now) * world.shake * 3), 0);
       const actors = [...world.units, ...world.enemies].filter((actor) => actor.alive).sort((a, b) => a.y - b.y);
-      for (const actor of actors) character(ctx, actor, g, clock);
-      for (const shot of world.projectiles) {
-        const x = screenX(shot.x);
-        const y = footY(shot.y);
-        ctx.fillStyle = shot.kind === "bolt" ? "#78a5e9" : "#8b5c3e";
-        ctx.fillRect(x - 4, y, 5, shot.kind === "bolt" ? 2 : 1);
-        ctx.fillStyle = shot.kind === "bolt" ? "#c9f5f2" : "#fff0db";
-        ctx.fillRect(x + 1, y, 2, 1);
+      for (const actor of actors) {
+        if ("cls" in actor) drawUnit(ctx, actor, g, clock);
+        else drawBug(ctx, actor, g, clock);
+      }
+      for (const shot of world.projectiles) drawShot(ctx, shot);
+      for (const p of world.puffs) {
+        ctx.fillStyle = p.color;
+        ctx.fillRect(Math.round(p.x), Math.round(p.y), p.life > 0.2 ? 2 : 1, p.life > 0.2 ? 2 : 1);
       }
       for (const f of world.floaters) {
-        ctx.globalAlpha = Math.min(1, f.life * 3);
-        if (/^[0-9+-]+$/.test(f.text)) drawNumber(ctx, f.text, screenX(f.x), footY(f.y) - 13, f.color);
-        else text(ctx, f.text === "+G" ? "+Gold" : f.text, screenX(f.x), footY(f.y) - 6, f.color, 9);
+        // Pixel effects blink out instead of fading.
+        if (f.life < 0.2 && Math.floor(now / 50) % 2) continue;
+        text(ctx, f.text, f.x, f.y, f.color, f.big ? BIG : SMALL);
       }
       ctx.restore();
-      const boss = g.phase === "battle" && world.enemies.find((enemy) => enemy.kind === "boss");
-      if (boss) {
-        text(ctx, bossName(STAGES[g.stageIdx], g.wave), 96, 33, "#f3e2d9", 12);
-        lifeBar(ctx, 39, 36, 113, boss.hp / boss.maxHp, "#d96260");
-      }
+
+      const boss = g.phase === "battle" ? world.enemies.find((enemy) => enemy.kind === "boss") : undefined;
       const banner = world.banner;
-      if (banner && banner.life > 0 && g.phase !== "clear" && !boss) {
-        const width = Math.min(166, Math.max(80, banner.text.length * 5 + 14));
-        ctx.fillStyle = "#2c2232d4";
-        ctx.fillRect(Math.round(95 - width / 2), 28, width, 22);
-        ctx.fillStyle = "#af8864";
-        ctx.fillRect(Math.round(95 - width / 2), 28, width, 1);
-        ctx.fillRect(Math.round(95 - width / 2), 49, width, 1);
-        text(ctx, banner.text, 95, 39, banner.color, 13);
-        text(ctx, banner.sub, 95, 47, "#efe0cd", 9);
+      if (boss) {
+        text(ctx, boss.name.toUpperCase(), GAME_W / 2, 17, "#ffffff", BIG);
+        ctx.fillStyle = INK;
+        ctx.fillRect(159, 21, 162, 8);
+        ctx.fillStyle = "#3a4466";
+        ctx.fillRect(161, 23, 158, 4);
+        const fill = Math.max(0, Math.ceil(158 * (boss.hp / boss.maxHp)));
+        ctx.fillStyle = "#e43b44";
+        ctx.fillRect(161, 23, fill, 4);
+        ctx.fillStyle = "#f6757a";
+        ctx.fillRect(161, 23, fill, 1);
+      } else if (banner && banner.life > 0 && (g.phase === "prepare" || g.phase === "battle")) {
+        text(ctx, banner.text, GAME_W / 2, 17, banner.color, BIG);
+        text(ctx, banner.sub, GAME_W / 2, 27, "#ffffff");
       }
-      if (world.flash > 0 && !reduced.matches) {
-        ctx.fillStyle = `rgba(255, 215, 120, ${world.flash * 0.36})`;
-        ctx.fillRect(0, 0, W, H);
+      if (world.flash > 0 && !reduced.matches && Math.floor(now / 60) % 2) {
+        ctx.fillStyle = "#ffffff55";
+        ctx.fillRect(0, 0, GAME_W, GAME_H);
       }
     };
     id = requestAnimationFrame(paint);
     return () => cancelAnimationFrame(id);
   }, [gameRef]);
 
-  return <canvas className="battle-canvas" ref={ref} width={W} height={H} aria-hidden="true" />;
+  return <canvas className="battle-canvas" ref={ref} width={GAME_W} height={GAME_H} aria-hidden="true" />;
 }

@@ -1,338 +1,73 @@
 {
-  "prop_lever": [
-    0,
-    0,
-    15,
-    52
-  ],
-  "boss_bloodtail": [
-    16,
-    0,
-    34,
-    31
-  ],
-  "boss_beholder": [
-    51,
-    0,
-    30,
-    29
-  ],
-  "prop_portal": [
-    82,
-    0,
-    22,
-    23
-  ],
-  "enemy_brute": [
-    0,
-    53,
-    26,
-    23
-  ],
-  "enemy_boss": [
-    27,
-    53,
-    26,
-    23
-  ],
-  "unit_cavalry": [
-    54,
-    53,
-    25,
-    23
-  ],
-  "unit_cavalry_walk": [
-    80,
-    53,
-    25,
-    23
-  ],
-  "unit_warrior": [
-    106,
-    53,
-    22,
-    22
-  ],
-  "unit_archer": [
-    0,
-    77,
-    22,
-    22
-  ],
-  "unit_spearman": [
-    23,
-    77,
-    22,
-    22
-  ],
-  "unit_mage": [
-    46,
-    77,
-    22,
-    22
-  ],
-  "unit_duelist": [
-    69,
-    77,
-    22,
-    22
-  ],
-  "unit_jester": [
-    92,
-    77,
-    22,
-    22
-  ],
-  "enemy_slime": [
-    0,
-    100,
-    22,
-    22
-  ],
-  "enemy_bat": [
-    23,
-    100,
-    22,
-    22
-  ],
-  "enemy_skeleton": [
-    46,
-    100,
-    22,
-    22
-  ],
-  "unit_warrior_walk": [
-    69,
-    100,
-    22,
-    22
-  ],
-  "unit_archer_walk": [
-    92,
-    100,
-    22,
-    22
-  ],
-  "unit_spearman_walk": [
-    0,
-    123,
-    22,
-    22
-  ],
-  "unit_mage_walk": [
-    23,
-    123,
-    22,
-    22
-  ],
-  "unit_duelist_walk": [
-    46,
-    123,
-    22,
-    22
-  ],
-  "unit_jester_walk": [
-    69,
-    123,
-    22,
-    22
-  ],
-  "enemy_slime_walk": [
-    92,
-    123,
-    22,
-    22
-  ],
-  "enemy_bat_walk": [
-    0,
-    146,
-    22,
-    22
-  ],
-  "enemy_skeleton_walk": [
-    23,
-    146,
-    22,
-    22
-  ],
-  "sym_cavalry": [
-    46,
-    146,
-    16,
-    17
-  ],
-  "icon_coin": [
-    63,
-    146,
-    16,
-    16
-  ],
-  "icon_heart": [
-    80,
-    146,
-    16,
-    16
-  ],
-  "icon_gem": [
-    97,
-    146,
-    16,
-    16
-  ],
-  "icon_originite": [
-    0,
-    169,
-    16,
-    16
-  ],
-  "icon_skull": [
-    17,
-    169,
-    16,
-    16
-  ],
-  "icon_boss": [
-    34,
-    169,
-    16,
-    16
-  ],
-  "icon_person": [
-    51,
-    169,
-    16,
-    16
-  ],
-  "icon_book": [
-    68,
-    169,
-    16,
-    16
-  ],
-  "icon_chart": [
-    85,
-    169,
-    16,
-    16
-  ],
-  "icon_flag": [
-    102,
-    169,
-    16,
-    16
-  ],
-  "icon_scroll": [
-    0,
-    186,
-    16,
-    16
-  ],
-  "icon_bag": [
-    17,
-    186,
-    16,
-    16
-  ],
-  "icon_potion": [
-    34,
-    186,
-    16,
-    16
-  ],
-  "icon_swords": [
-    51,
-    186,
-    16,
-    16
-  ],
-  "icon_crossed": [
-    68,
-    186,
-    16,
-    16
-  ],
-  "icon_gear": [
-    85,
-    186,
-    16,
-    16
-  ],
-  "icon_battle": [
-    102,
-    186,
-    16,
-    16
-  ],
-  "icon_fast": [
-    0,
-    203,
-    16,
-    16
-  ],
-  "icon_full": [
-    17,
-    203,
-    16,
-    16
-  ],
-  "icon_reroll": [
-    34,
-    203,
-    16,
-    16
-  ],
-  "icon_money": [
-    51,
-    203,
-    16,
-    16
-  ],
-  "icon_star": [
-    68,
-    203,
-    16,
-    16
-  ],
-  "icon_spark": [
-    85,
-    203,
-    16,
-    16
-  ],
-  "sym_warrior": [
-    102,
-    203,
-    16,
-    16
-  ],
-  "sym_archer": [
-    0,
-    220,
-    16,
-    16
-  ],
-  "sym_spearman": [
-    17,
-    220,
-    16,
-    16
-  ],
-  "sym_mage": [
-    34,
-    220,
-    16,
-    16
-  ],
-  "sym_duelist": [
-    51,
-    220,
-    16,
-    16
-  ],
-  "sym_joker": [
-    68,
-    220,
-    16,
-    16
-  ]
+ "_size": [ 512, 275 ],
+ "boss_mantis": [ 0, 0, 97, 72 ],
+ "boss_mantis_b": [ 98, 0, 97, 71 ],
+ "boss_moth": [ 196, 0, 97, 69 ],
+ "boss_moth_b": [ 294, 0, 97, 68 ],
+ "boss_hornet": [ 392, 0, 102, 63 ],
+ "boss_hornet_b": [ 0, 73, 102, 62 ],
+ "boss_stag": [ 103, 73, 100, 61 ],
+ "boss_stag_b": [ 204, 73, 100, 60 ],
+ "hero_bull": [ 305, 73, 57, 56 ],
+ "hero_bull_b": [ 363, 73, 57, 55 ],
+ "hero_ranger": [ 421, 73, 43, 54 ],
+ "hero_wizard": [ 0, 136, 50, 53 ],
+ "hero_ranger_b": [ 51, 136, 43, 53 ],
+ "hero_king": [ 95, 136, 52, 53 ],
+ "hero_wizard_b": [ 148, 136, 50, 52 ],
+ "hero_king_b": [ 199, 136, 52, 52 ],
+ "hero_knight": [ 252, 136, 44, 47 ],
+ "hero_knight_b": [ 297, 136, 44, 46 ],
+ "hero_rogue": [ 342, 136, 44, 42 ],
+ "hero_rogue_b": [ 387, 136, 44, 41 ],
+ "bug_ant": [ 432, 136, 34, 37 ],
+ "bug_ant_b": [ 467, 136, 34, 36 ],
+ "unit_cavalry": [ 0, 190, 32, 35 ],
+ "bug_wasp": [ 33, 190, 38, 35 ],
+ "bug_mosquito": [ 72, 190, 38, 35 ],
+ "unit_cavalry_b": [ 111, 190, 32, 34 ],
+ "bug_wasp_b": [ 144, 190, 38, 34 ],
+ "bug_beetle": [ 183, 190, 42, 34 ],
+ "bug_mosquito_b": [ 226, 190, 38, 34 ],
+ "bug_beetle_b": [ 265, 190, 42, 33 ],
+ "unit_duelist": [ 308, 190, 34, 32 ],
+ "unit_spearman": [ 343, 190, 27, 31 ],
+ "unit_duelist_b": [ 371, 190, 34, 31 ],
+ "unit_jester": [ 406, 190, 25, 31 ],
+ "unit_spearman_b": [ 432, 190, 27, 30 ],
+ "unit_jester_b": [ 460, 190, 25, 30 ],
+ "bug_pillbug": [ 0, 226, 29, 30 ],
+ "unit_mage": [ 30, 226, 30, 29 ],
+ "bug_pillbug_b": [ 61, 226, 29, 29 ],
+ "unit_mage_b": [ 91, 226, 30, 28 ],
+ "bug_ladybug": [ 122, 226, 36, 28 ],
+ "unit_warrior": [ 159, 226, 27, 27 ],
+ "bug_ladybug_b": [ 187, 226, 36, 27 ],
+ "unit_warrior_b": [ 224, 226, 27, 26 ],
+ "sym_lotus": [ 252, 226, 31, 24 ],
+ "unit_archer": [ 284, 226, 29, 22 ],
+ "unit_archer_b": [ 314, 226, 29, 21 ],
+ "icon_coin": [ 344, 226, 18, 18 ],
+ "icon_heart": [ 363, 226, 18, 18 ],
+ "icon_gem": [ 382, 226, 18, 18 ],
+ "icon_originite": [ 401, 226, 18, 18 ],
+ "icon_skull": [ 420, 226, 18, 18 ],
+ "icon_boss": [ 439, 226, 18, 18 ],
+ "icon_person": [ 458, 226, 18, 18 ],
+ "icon_book": [ 477, 226, 18, 18 ],
+ "icon_chart": [ 0, 257, 18, 18 ],
+ "icon_flag": [ 19, 257, 18, 18 ],
+ "icon_scroll": [ 38, 257, 18, 18 ],
+ "icon_bag": [ 57, 257, 18, 18 ],
+ "icon_potion": [ 76, 257, 18, 18 ],
+ "icon_swords": [ 95, 257, 18, 18 ],
+ "icon_crossed": [ 114, 257, 18, 18 ],
+ "icon_gear": [ 133, 257, 18, 18 ],
+ "icon_battle": [ 152, 257, 18, 18 ],
+ "icon_fast": [ 171, 257, 18, 18 ],
+ "icon_full": [ 190, 257, 18, 18 ],
+ "icon_reroll": [ 209, 257, 18, 18 ],
+ "icon_money": [ 228, 257, 18, 18 ],
+ "icon_star": [ 247, 257, 18, 18 ],
+ "icon_spark": [ 266, 257, 18, 18 ]
 }

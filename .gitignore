@@ -1,4 +1,4 @@
 node_modules/
 dist/
 .references/
-__pycache__/
+__pycache__/project/_shots/

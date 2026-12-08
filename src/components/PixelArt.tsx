@@ -1,30 +1,13 @@
-import type { CSSProperties } from "react";
-import { atlasSize, atlasUrl, frameOf } from "../game/art";
+import { atlasSize, frameOf } from "../game/art";
 
-export function PixelSprite({
-  name,
-  scale = 1,
-  className = "",
-  style,
-}: {
-  name: string;
-  scale?: number;
-  className?: string;
-  style?: CSSProperties;
-}) {
+/** A sprite from the shared atlas, always at its native 1:1 pixel size. */
+export function PixelSprite({ name, className = "" }: { name: string; className?: string }) {
   const [x, y, w, h] = frameOf(name);
   return (
     <span
-      aria-hidden="true"
       className={`pixel-sprite ${className}`}
-      style={{
-        width: w * scale,
-        height: h * scale,
-        backgroundImage: `url(${atlasUrl})`,
-        backgroundPosition: `${-x * scale}px ${-y * scale}px`,
-        backgroundSize: `${atlasSize[0] * scale}px ${atlasSize[1] * scale}px`,
-        ...style,
-      }}
+      aria-hidden="true"
+      style={{ width: w, height: h, backgroundPosition: `-${x}px -${y}px`, backgroundSize: `${atlasSize[0]}px ${atlasSize[1]}px` }}
     />
   );
 }

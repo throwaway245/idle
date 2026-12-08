@@ -1,13 +1,18 @@
+// Browser smoke test. Needs Playwright with Chromium:
+//   GAME_URL=http://localhost:5173/ node tests/game-smoke.mjs
+// PLAYWRIGHT_PATH points at a Playwright install outside this project; SHOT_DIR saves screenshots.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_PATH || "playwright");
 const base = process.env.GAME_URL || "http://localhost:5173/";
+const shots = process.env.SHOT_DIR;
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 const errors = [];
 page.on("pageerror", (error) => errors.push(error.message));
+page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
 page.setDefaultTimeout(4000);
 
 await page.addInitScript(() => {
@@ -19,128 +24,132 @@ await page.addInitScript(() => {
 });
 
 const button = (name) => page.getByRole("button", { name, exact: typeof name === "string" });
-const roster = () => page.locator(".army-roster button").count();
-const gold = async () => Number(await page.locator(".readout-coin > span:last-child").textContent());
-const essence = async () => Number(await page.locator(".readout-gem > span:last-child").textContent());
+const shot = async (name) => { if (shots) await page.screenshot({ path: `${shots}/${name}.png` }); };
+const frogs = () => page.locator(".unit-target").count();
+const readout = async (kind) => Number(await page.locator(`.resources .readout-${kind} b`).textContent());
+const status = () => page.locator(".play-screen p[role=status]").textContent();
 
 try {
   await page.goto(base);
-  const frame = page.getByRole("main", { name: "Slotbound game window" });
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  const frame = page.getByRole("main", { name: "Frogue & Fortune game window" });
   await frame.waitFor();
-  for (const viewport of [
-    { width: 1440, height: 900 }, { width: 1920, height: 800 },
-    { width: 390, height: 844 }, { width: 740, height: 360 },
-  ]) {
+
+  // The game is locked to 16:9 and centred at every viewport size.
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 1920, height: 800 }, { width: 390, height: 844 }, { width: 740, height: 360 }]) {
     await page.setViewportSize(viewport);
     const box = await frame.boundingBox();
     assert(box && Math.abs(box.width / box.height - 16 / 9) < 0.002, `Expected 16:9 at ${JSON.stringify(viewport)}`);
     assert(Math.abs(box.x * 2 + box.width - viewport.width) < 1);
     assert(Math.abs(box.y * 2 + box.height - viewport.height) < 1);
   }
-  await page.setViewportSize({ width: 1280, height: 720 });
-  assert.equal(await roster(), 5);
-  assert.equal(await gold(), 420);
+  await page.setViewportSize({ width: 960, height: 540 });
 
+  // Title screen, hero select, locked heroes.
+  await page.getByRole("heading", { name: "Frogue & Fortune" }).waitFor();
+  assert.equal(await button("Resume run").count(), 0);
+  await button("Play").click();
+  await page.getByRole("dialog", { name: "Choose Your Frog" }).waitFor();
+  assert.equal(await page.locator(".hero-card").count(), 6);
+  await button("Wartsworth, Toad Wizard, locked, 40 Bog Gems").click();
+  assert(await button("Unlock for 40 gems").isDisabled());
+  assert.equal(await page.locator(".stage-choice").count(), 0);
+  await button("Sir Ribbit, Pond Knight").click();
+  assert.equal(await page.locator(".stage-choice").count(), 4);
+  await button("Start Lilypad Temple").click();
+
+  // The arena is the whole screen, at its native pixel size, behind the HUD.
+  const arena = page.getByRole("img", { name: "Lilypad Temple arena" });
+  const [frameBox, arenaBox] = [await frame.boundingBox(), await arena.boundingBox()];
+  for (const key of ["x", "y", "width", "height"]) assert(Math.abs(frameBox[key] - arenaBox[key]) < 1, `arena ${key}`);
+  assert.deepEqual(await arena.evaluate((img) => [img.naturalWidth, img.naturalHeight]), [480, 270]);
+  assert.deepEqual(await page.locator(".battle-canvas").evaluate((c) => [c.width, c.height]), [480, 270]);
+  assert.equal(await frogs(), 4, "hero plus three companions");
+  assert.equal(await readout("coin"), 420);
+  assert.equal(await readout("heart"), 6);
+
+  // Spin: the first spin always pays a line and summons a companion.
   await page.keyboard.press("Space");
   await page.locator('.reel-bed[aria-busy="true"]').waitFor();
-  await page.locator(".reel-bed .paylines").waitFor();
-  assert.equal(await gold(), 320);
-  assert((await roster()) > 5);
+  await page.locator(".reel-bed .paylines").waitFor({ state: "attached" });
+  assert.equal(await readout("coin"), 320);
+  assert((await frogs()) > 4);
   assert.equal(await page.locator(".reel-bed .reel-cell").count(), 9);
-
   await button("Nudge reel 2").click();
-  assert.match(await page.locator(".play-screen p[role=status]").textContent(), /NUDGE/);
-  const beforeAbsorb = await roster();
-  await button("Inspect Archer").first().click();
+  assert.match(await status(), /Nudge/);
+
+  // Inspect a frog in the arena and absorb a companion into it.
+  const before = await frogs();
+  await button("Inspect Dartling").first().click();
   await button("Absorb").click();
-  assert.equal(await roster(), beforeAbsorb - 1);
+  assert.equal(await frogs(), before - 1);
   assert.match(await page.getByRole("region", { name: "Selected unit" }).textContent(), /1 Absorbed/);
   await button("Close unit details").click();
-
-  await button("Use Gold pouch").click();
-  assert.equal(await gold(), 400);
-  await button("Use Essence tonic").click();
-  await button("Shop").click();
-  const beforePurchase = await essence();
-  await page.locator(".shop-item").first().click();
-  const goods = await page.locator(".shop-item").count();
-  await button(/^Buy/).click();
-  assert((await essence()) < beforePurchase);
-  assert.equal(await page.locator(".shop-item").count(), goods - 1);
-  const beforeReroll = await gold();
-  await button(/^Reroll/).click();
-  assert.equal(await gold(), beforeReroll - 60);
-  await button("Close shop").click();
-
-  await button("Collection").click();
-  await page.getByRole("dialog", { name: "Collection" }).waitFor();
-  await button("View Mage").click();
-  await button(/Arcanist/).click();
-  assert(await page.locator(".branch-details").isVisible());
+  await button("Inspect Sir Ribbit").click();
+  assert.match(await page.getByRole("region", { name: "Selected unit" }).textContent(), /Pond Knight \/ Lv 1/);
   await page.keyboard.press("Escape");
 
+  // Shop drawer: letter shortcuts work even right after clicking a HUD button.
+  await page.keyboard.press("KeyS");
+  const shop = page.getByRole("complementary", { name: "Shop" });
+  await shop.waitFor();
+  const gold = await readout("coin");
+  await button("Use gold pouch").click();
+  assert.equal(await readout("coin"), gold + 80);
+  const dew = await readout("dew");
+  await shop.locator(".shop-list .btn:not([disabled])").first().click();
+  assert((await readout("dew")) < dew);
+  assert.equal(await page.locator(".relics li").count(), 1);
+  await shot("shop");
+  await page.keyboard.press("Escape");
+  await shop.waitFor({ state: "detached" });
+
+  // Fight: a mouse click on a HUD button must not swallow the Enter key.
   await button("Battle speed x1").click();
   await button("Battle speed x2").click();
-  await button("Start wave").click();
-  await page.locator('[data-phase="battle"]').waitFor();
-  await button("Settings").click();
+  await page.keyboard.press("Enter");
+  await page.locator('.play-screen[data-phase="battle"]').waitFor();
+  assert(await page.locator(".board").evaluate((el) => el.classList.contains("board-away")));
+  await shot("battle");
+  const result = page.getByRole("dialog", { name: "Wave 1 cleared" });
+  await result.waitFor({ timeout: 60000 });
+  assert.equal(await page.evaluate(() => localStorage.getItem("frogue.gems")), "9");
+  await result.getByRole("button", { name: "Next wave" }).click();
+  assert.match(await page.locator(".wave-info strong").textContent(), /Wave 2/);
+
+  // Bog Gems persist and unlock a new hero frog with different stats.
+  await page.evaluate(() => localStorage.setItem("frogue.gems", "50"));
+  await page.reload();
+  await button("Play").click();
+  await button("Wartsworth, Toad Wizard, locked, 40 Bog Gems").click();
+  await button("Unlock for 40 gems").click();
+  assert.equal(await page.evaluate(() => localStorage.getItem("frogue.gems")), "10");
+  await button("Start Honeycomb Hive").click();
+  await page.getByRole("img", { name: "Honeycomb Hive arena" }).waitFor();
+  assert.equal(await readout("heart"), 5);
+  await button("Inspect Wartsworth").click();
+  assert.match(await page.getByRole("region", { name: "Selected unit" }).textContent(), /Toad Wizard/);
+  await shot("hive");
+  await page.keyboard.press("Escape");
+
+  // Menus.
+  await page.keyboard.press("KeyC");
+  const book = page.getByRole("dialog", { name: "Frogopedia" });
+  await book.waitFor();
+  await button("Bugs").click();
+  assert.equal(await book.locator(".book-cell").count(), 10);
+  await button("View Moth Empress").click();
+  await shot("frogopedia");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
   await page.getByRole("dialog", { name: "Settings" }).waitFor();
-  await page.waitForTimeout(80);
-  const beforePause = await page.locator(".battle-canvas").evaluate((c) => c.toDataURL());
-  await page.waitForTimeout(220);
-  const afterPause = await page.locator(".battle-canvas").evaluate((c) => c.toDataURL());
-  assert.equal(afterPause, beforePause, "Settings should suspend combat");
-  await page.keyboard.press("Escape");
-  await page.getByRole("dialog", { name: "Wave Clear" }).waitFor({ timeout: 15000 });
-  await button("Next wave").click();
-  await page.getByRole("img", { name: "Wave 2", exact: true }).waitFor();
-
-  await button("Run stats").click();
-  await button("Research").click();
-  await button("Research Advanced Unlock").click();
-  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("slotbound.research")).advanced), 1);
-  await page.keyboard.press("Escape");
-  await button(/Select stage\. Current stage:/).click();
-  assert.equal(await page.locator(".stage-choice").count(), 6);
-  const stageBox = await button("Start Split Space").boundingBox();
-  const frameBox = await frame.boundingBox();
-  assert(stageBox && frameBox && (stageBox.y + stageBox.height) <= (frameBox.y + frameBox.height));
-  await button("Start Deep Cave").click();
-  await page.getByRole("img", { name: "Deep Cave battlefield" }).waitFor();
-
-  await button("Pull lever to spin").click();
-  await page.locator(".reel-bed .paylines").waitFor();
-  await button("Inspect Archer").first().click();
-  await button("Absorb all").click();
-  await page.getByRole("dialog", { name: "Choose a Promotion" }).waitFor();
-  await button(/Deadeye/).click();
-  await button("Inspect Deadeye").waitFor();
-
-  await button("Settings").click();
   await button("Title screen").click();
-  await page.getByRole("region", { name: "Slotbound title screen" }).waitFor();
-  await button("Resume run").click();
-  await page.getByRole("img", { name: "Deep Cave battlefield" }).waitFor();
-  assert.deepEqual(errors, []);
+  await button("Resume run").waitFor();
+  await shot("title");
 
-  const jackpotPage = await browser.newPage();
-  jackpotPage.on("pageerror", (error) => errors.push(error.message));
-  await jackpotPage.addInitScript(() => { Math.random = () => 0.12; });
-  await jackpotPage.goto(base);
-  const pull = jackpotPage.getByRole("button", { name: "Pull lever to spin" });
-  for (let i = 0; i < 5; i++) {
-    await pull.click();
-    await jackpotPage.locator('.reel-bed[aria-busy="false"]').waitFor();
-    if (i < 4) assert.equal(await jackpotPage.locator(".coin-slot").textContent(), "FREE");
-  }
-  assert.equal(await jackpotPage.locator(".readout-coin > span:last-child").textContent(), "320");
-  const core = jackpotPage.getByRole("dialog", { name: "Choose a Core" });
-  await core.waitFor();
-  await core.getByRole("button").first().click();
-  await core.waitFor({ state: "hidden" });
-  assert(await jackpotPage.locator(".inventory-rows").isVisible());
   assert.deepEqual(errors, []);
-  console.log("Passed: 16:9 layout, spin/nudge, jackpot/free spins, core choices, absorption/promotion, shop/supplies, collection, combat/pause, research, stage change, and title/resume.");
+  console.log("smoke test passed");
 } finally {
   await browser.close();
 }

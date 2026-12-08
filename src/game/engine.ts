@@ -1,18 +1,25 @@
 import { useEffect, useMemo, useReducer, useRef } from "react";
 import {
+  BUGS,
   CLASSES,
   CORES,
+  HEROES,
   ITEMS,
   PAYLINES,
   RARITIES,
   RESEARCH,
   STAGES,
+  bossOf,
   evalLines,
+  heroById,
   isJackpot,
   oddsFromResearch,
   rollRarity,
   rollSymbol,
+  waveKind,
+  type BaseDef,
   type Branch,
+  type BugKind,
   type ClassId,
   type CoreDef,
   type ItemDef,
@@ -21,16 +28,18 @@ import {
 } from "./data";
 
 /* ================================================================
-   WORLD — everything the battlefield canvas draws
+   WORLD — everything the arena canvas draws.
+   Positions are game pixels on the 480x270 arena; y is the feet.
 ================================================================ */
 
 export interface Unit {
   id: number;
   cls: ClassId;
+  /** Set for the hero frog; companions have null. */
+  heroId: string | null;
   rarity: Rarity;
   stars: number;
   absorb: number;
-  absorbXp: number;
   branch: Branch | null;
   hp: number;
   maxHp: number;
@@ -42,16 +51,22 @@ export interface Unit {
   y: number;
   flash: number;
   swing: number;
-  bob: number;
   summon: number;
   alive: boolean;
+  moving: boolean;
   kills: number;
+  swings: number;
+  charged: boolean;
   pinned: boolean;
 }
 
 export interface Enemy {
   id: number;
-  kind: "slime" | "bat" | "skeleton" | "brute" | "boss";
+  kind: BugKind;
+  name: string;
+  sprite: string;
+  flying: boolean;
+  ranged: boolean;
   hp: number;
   maxHp: number;
   atk: number;
@@ -65,19 +80,21 @@ export interface Enemy {
   swing: number;
   stun: number;
   alive: boolean;
+  moving: boolean;
 }
 
 export interface Projectile {
   id: number;
   x: number;
   y: number;
-  vx: number;
-  vy: number;
   dmg: number;
-  kind: "arrow" | "bolt" | "spear";
+  kind: "dart" | "bolt" | "arrow" | "sting";
+  /** Hostile shots fly at frogs; friendly shots fly at bugs. */
+  hostile: boolean;
   target: number;
+  dir: number;
   life: number;
-  pierce: number;
+  perk: string | null;
 }
 
 export interface Floater {
@@ -87,7 +104,16 @@ export interface Floater {
   color: string;
   life: number;
   vy: number;
-  scale: number;
+  big: boolean;
+}
+
+export interface Puff {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  color: string;
 }
 
 export interface World {
@@ -95,25 +121,15 @@ export interface World {
   enemies: Enemy[];
   projectiles: Projectile[];
   floaters: Floater[];
+  puffs: Puff[];
   shake: number;
   time: number;
   flash: number;
-  damageDealt: number;
   banner: { text: string; sub: string; life: number; color: string } | null;
 }
 
 export function emptyWorld(): World {
-  return {
-    units: [],
-    enemies: [],
-    projectiles: [],
-    floaters: [],
-    shake: 0,
-    time: 0,
-    flash: 0,
-    damageDealt: 0,
-    banner: null,
-  };
+  return { units: [], enemies: [], projectiles: [], floaters: [], puffs: [], shake: 0, time: 0, flash: 0, banner: null };
 }
 
 /* ================================================================
@@ -140,7 +156,7 @@ function tone(freq: number, dur: number, type: OscillatorType, vol = 0.06, slide
   const g = actx.createGain();
   o.type = type;
   o.frequency.setValueAtTime(freq, t);
-  if (slide) o.frequency.linearRampToValueAtTime(freq + slide, t + dur);
+  if (slide) o.frequency.linearRampToValueAtTime(Math.max(30, freq + slide), t + dur);
   g.gain.setValueAtTime(vol, t);
   g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
   o.connect(g).connect(actx.destination);
@@ -157,14 +173,13 @@ export const sfx = {
     setTimeout(() => tone(880, 0.18, "square", 0.08), 190);
   },
   jackpot: () => {
-    [523, 659, 784, 1046, 1318].forEach((f, i) =>
-      setTimeout(() => tone(f, 0.22, "square", 0.09), i * 110),
-    );
+    [523, 659, 784, 1046, 1318].forEach((f, i) => setTimeout(() => tone(f, 0.22, "square", 0.09), i * 110));
   },
   hit: () => tone(180, 0.05, "sawtooth", 0.035, -60),
   hurt: () => tone(110, 0.12, "sawtooth", 0.05, -40),
   absorb: () => tone(300, 0.16, "triangle", 0.06, 260),
   coin: () => tone(980, 0.06, "square", 0.05, 320),
+  croak: () => tone(150, 0.14, "square", 0.06, 90),
   defeat: () => {
     [330, 294, 262, 196].forEach((f, i) => setTimeout(() => tone(f, 0.3, "triangle", 0.09), i * 200));
   },
@@ -176,22 +191,39 @@ export const sfx = {
 
 export type Phase = "prepare" | "battle" | "clear" | "defeat";
 
+export interface Quest {
+  id: string;
+  text: string;
+  target: number;
+  progress: number;
+  claimed: boolean;
+  reward: string;
+}
+
 export interface GameState {
+  /** False until the player starts a run from the title screen. */
+  started: boolean;
   phase: Phase;
   stageIdx: number;
+  heroId: string;
+  hero: Unit;
   wave: number;
   gold: number;
+  /** Dew: the shop currency. */
   essence: number;
-  originite: number;
+  /** Bog Gems: saved between runs, spent on research and hero frogs. */
+  gems: number;
+  unlocked: string[];
   baseHp: number;
   baseMax: number;
+  spinMax: number;
   spinsLeft: number;
   spinCost: number;
-  spinsUsed: number;
   totalSpins: number;
   grid: ClassId[];
   spinning: boolean;
   freeSpin: boolean;
+  nudgeMax: number;
   nudgesLeft: number;
   blastArmed: boolean;
   blastUsed: boolean;
@@ -211,141 +243,144 @@ export interface GameState {
   oddsBonus: number;
   atkMul: number;
   hpMul: number;
-  speedMul: number;
+  goldMul: number;
   rangeAdd: number;
   cdMul: number;
   selected: number | null;
   log: string[];
   world: World;
+  bugsTotal: number;
+  /** Bugs that reached the pond this wave. */
+  leaked: number;
   lastLines: number[];
-  lastSummons: Unit[];
-  jackpotTimer: number;
-  quests: { id: string; text: string; target: number; progress: number; claimed: boolean; reward: string }[];
+  quests: Quest[];
   research: Record<string, number>;
-  runOriginite: number;
-  result: { won: boolean; wave: number; originite: number } | null;
-  autoNext: boolean;
+  runGems: number;
+  result: { won: boolean; wave: number; gems: number; gold: number; final: boolean; leaked: number } | null;
   tick: number;
 }
 
 let uid = 1;
 export const nextId = () => uid++;
 
-export function newUnit(cls: ClassId, rarity: Rarity, g: GameState): Unit {
-  const def = CLASSES[cls];
-  const rmul = RARITIES[rarity].mul;
-  const coreMul = 1 + (g.cores.some((c) => c.id === "blood-ledger") ? 0.1 * g.cores.length : 0);
-  const maxHp = Math.round(def.hp * rmul * g.hpMul * coreMul);
+export const defOf = (u: Unit): BaseDef => (u.heroId ? heroById(u.heroId) : CLASSES[u.cls]);
+export const unitName = (u: Unit) => (u.branch ? u.branch.name : defOf(u).name);
+/** The hero grows with the run: +12% HP and ATK for every wave reached. */
+export const heroLevel = (g: GameState) => g.wave;
+
+function blankUnit(cls: ClassId, rarity: Rarity, heroId: string | null): Unit {
   return {
-    id: nextId(),
-    cls,
-    rarity,
-    stars: 1,
-    absorb: 0,
-    absorbXp: 0,
-    branch: null,
-    hp: maxHp,
-    maxHp,
-    atk: def.atk * rmul * g.atkMul * coreMul,
-    range: def.range + g.rangeAdd,
-    cd: 0,
-    cdMax: def.cooldown * g.cdMul,
-    x: 0,
-    y: 0,
-    flash: 0,
-    swing: 0,
-    bob: Math.random() * Math.PI * 2,
-    summon: 0.5,
-    alive: true,
-    kills: 0,
-    pinned: false,
+    id: nextId(), cls, heroId, rarity, stars: 1, absorb: 0, branch: null,
+    hp: 1, maxHp: 1, atk: 1, range: 1, cd: 0, cdMax: 1, x: 0, y: 0,
+    flash: 0, swing: 0, summon: 0, alive: true, moving: false, kills: 0, swings: 0, charged: true, pinned: false,
   };
+}
+
+function relicMul(g: GameState) {
+  return 1 + (g.cores.some((c) => c.id === "blood-ledger") ? 0.1 * g.cores.length : 0);
+}
+
+/** Recompute derived stats, keeping each frog's health percentage. */
+export function recomputeStats(g: GameState) {
+  for (const u of [g.hero, ...g.units]) {
+    const def = defOf(u);
+    const ratio = u.hp / u.maxHp;
+    const ranged = def.shot !== null;
+    if (u.heroId) {
+      const level = 1 + (heroLevel(g) - 1) * 0.12;
+      u.maxHp = Math.round(def.hp * level * g.hpMul);
+      u.atk = def.atk * level * g.atkMul;
+      u.range = def.range + (ranged ? g.rangeAdd : 0);
+      u.cdMax = def.cooldown * g.cdMul;
+    } else {
+      const mul = RARITIES[u.rarity].mul * (1 + (u.stars - 1) * 0.45) * (1 + u.absorb * 0.055) * relicMul(g);
+      u.maxHp = Math.round(def.hp * mul * g.hpMul * (u.branch?.hp ?? 1));
+      u.atk = def.atk * mul * g.atkMul * (u.branch?.atk ?? 1);
+      u.range = (u.branch?.range ?? def.range) + (ranged ? g.rangeAdd : 0);
+      u.cdMax = def.cooldown * g.cdMul * (u.branch?.id === "gale" ? 0.5 : 1);
+    }
+    u.hp = Math.max(1, Math.round(u.maxHp * ratio));
+  }
+}
+
+function newUnit(cls: ClassId, rarity: Rarity): Unit {
+  const u = blankUnit(cls, rarity, null);
+  u.summon = 0.5;
+  return u;
 }
 
 function pushLog(g: GameState, msg: string) {
   g.log = [msg, ...g.log].slice(0, 40);
 }
 
-function addFloater(w: World, x: number, y: number, text: string, color: string, scale = 1) {
-  w.floaters.push({ x, y, text, color, life: 1, vy: -16, scale });
+function addFloater(w: World, x: number, y: number, text: string, color: string, big = false) {
+  w.floaters.push({ x, y, text, color, life: 1, vy: -22, big });
 }
 
-export function recomputeStats(g: GameState) {
-  for (const u of g.units) {
-    const def = CLASSES[u.cls];
-    const rmul = RARITIES[u.rarity].mul;
-    const starMul = 1 + (u.stars - 1) * 0.45;
-    const absorbMul = 1 + u.absorb * 0.055;
-    const branchAtk = u.branch ? u.branch.atk : 1;
-    const branchHp = u.branch ? u.branch.hp : 1;
-    const coreMul = 1 + (g.cores.some((c) => c.id === "blood-ledger") ? 0.1 * g.cores.length : 0);
-    const ratio = u.hp / u.maxHp;
-    u.maxHp = Math.round(def.hp * rmul * starMul * absorbMul * g.hpMul * branchHp * coreMul);
-    u.hp = Math.max(1, Math.round(u.maxHp * ratio));
-    u.atk = def.atk * rmul * starMul * absorbMul * g.atkMul * branchAtk * coreMul;
-    u.range = (u.branch ? u.branch.range : def.range) + g.rangeAdd;
-    u.cdMax = def.cooldown * g.cdMul;
+function burst(w: World, x: number, y: number, colors: string[], count = 7) {
+  for (let i = 0; i < count; i++) {
+    const a = (i / count) * Math.PI * 2 + Math.random();
+    w.puffs.push({ x, y, vx: Math.cos(a) * (20 + Math.random() * 30), vy: Math.sin(a) * 26 - 30, life: 0.45 + Math.random() * 0.25, color: colors[i % colors.length] });
   }
 }
 
 /* ================================================================
-   WAVE GENERATION
+   FORMATIONS AND WAVES
 ================================================================ */
+
+/** Where bugs gather when no frog is left standing: the edge of the pond. */
+const POND_X = 26;
+/** Fighters stop sliding toward a target once they are this close in depth. */
+const LANE = 20;
+const HERO_HOME = [134, 212];
+const COMPANION_HOMES = [[90, 186], [88, 238], [52, 212], [50, 168], [20, 192], [50, 252], [18, 236], [124, 250], [120, 164], [18, 160], [86, 162]];
+const BUG_HOMES = [[336, 200], [352, 228], [350, 174], [334, 250], [384, 190], [400, 216], [392, 242], [380, 166], [428, 200], [446, 226], [436, 176], [424, 250], [460, 204], [462, 182], [458, 246]];
+const MINION_HOMES = [[332, 200], [330, 224], [334, 178], [332, 246], [356, 190], [354, 214], [358, 238], [356, 168]];
+
+/** Hero up front, companions in ranks behind. Also refreshes the list the arena draws. */
+export function layoutUnits(s: GameState) {
+  s.world.units = [s.hero, ...s.units];
+  s.hero.x = HERO_HOME[0];
+  s.hero.y = HERO_HOME[1];
+  s.units.forEach((u, i) => {
+    const [x, y] = COMPANION_HOMES[i % COMPANION_HOMES.length];
+    u.x = x + Math.floor(i / COMPANION_HOMES.length) * 12;
+    u.y = y;
+  });
+}
 
 export function buildWave(g: GameState): Enemy[] {
   const w = g.wave;
-  const boss = w % 10 === 0;
-  const judgement = w % 5 === 0;
-  const count = boss ? 3 + Math.floor(w / 6) : Math.min(4 + Math.floor(w * 0.75), 15);
-  const hpBase = 34 * (1 + w * 0.20) * (1 + g.stageIdx * 0.14) * (judgement ? 1.35 : 1);
-  const atkBase = 6 + w * 1.55;
+  const kind = waveKind(w);
+  const boss = kind === "boss";
+  const count = boss ? Math.min(3 + Math.floor(w / 6), MINION_HOMES.length) : Math.min(4 + Math.floor(w * 0.6), 12);
+  // Bug stats compound a little every wave. A purely linear swarm falls behind a carry that
+  // stacks absorbs, stars, items and relics, and the run would get easier the longer it lasts.
+  const depth = 1 + g.stageIdx * 0.14;
+  const hpBase = 42 * (1 + w * 0.27) * 1.035 ** w * depth * (kind === "elite" ? 1.35 : 1);
+  const atkBase = (7 + w * 2) * 1.02 ** w * (1 + g.stageIdx * 0.1);
+  const pool = BUGS.filter((bug) => bug.from <= w);
+  const total = pool.reduce((sum, bug) => sum + bug.weight, 0);
+  const homes = boss ? MINION_HOMES : BUG_HOMES;
   const out: Enemy[] = [];
-  const approach = [[240, 159], [278, 151], [291, 137], [302, 154], [287, 165]];
+  const spawn = (e: Pick<Enemy, "kind" | "name" | "sprite" | "flying" | "ranged" | "atk" | "range" | "speed" | "cdMax" | "x" | "y"> & { hp: number }) =>
+    out.push({ ...e, id: nextId(), maxHp: e.hp, cd: 0.4 + Math.random() * 1.2, flash: 0, swing: 0, stun: 0, alive: true, moving: false });
   for (let i = 0; i < count; i++) {
-    let kind: Enemy["kind"] = "slime";
-    const r = Math.random();
-    if (w >= 8 && r > 0.86) kind = "brute";
-    else if (w >= 4 && r > 0.62) kind = "skeleton";
-    else if (w >= 2 && r > 0.42) kind = "bat";
-    const hpMul = kind === "brute" ? 2.6 : kind === "skeleton" ? 1.5 : kind === "bat" ? 0.7 : 1;
-    const hp = Math.round(hpBase * hpMul);
-    const [x, y] = approach[i % approach.length];
-    out.push({
-      id: nextId(),
-      kind,
-      hp,
-      maxHp: hp,
-      atk: Math.round(atkBase * (kind === "brute" ? 1.8 : kind === "bat" ? 0.8 : 1)),
-      range: kind === "bat" ? 90 : kind === "brute" ? 20 : 18,
-      speed: kind === "bat" ? 16 : kind === "brute" ? 7 : 10,
-      cd: Math.random() * 1.2,
-      cdMax: kind === "bat" ? 1.1 : 1.35,
-      x: x + Math.floor(i / 5) * 55 + Math.random() * 5,
-      y,
-      flash: 0,
-      swing: 0,
-      stun: 0,
-      alive: true,
+    let roll = Math.random() * total;
+    const bug = pool.find((entry) => (roll -= entry.weight) <= 0) ?? pool[0];
+    const [x, y] = homes[i % homes.length];
+    spawn({
+      kind: bug.kind, name: bug.name, sprite: bug.sprite, flying: bug.flying, ranged: bug.ranged,
+      hp: Math.round(hpBase * bug.hp), atk: Math.max(1, Math.round(atkBase * bug.atk)),
+      range: bug.range, speed: bug.speed, cdMax: bug.cooldown,
+      x: x + Math.round(Math.random() * 4), y,
     });
   }
   if (boss) {
-    const hp = Math.round(hpBase * 13);
-    out.push({
-      id: nextId(),
-      kind: "boss",
-      hp,
-      maxHp: hp,
-      atk: Math.round(atkBase * 3.2),
-      range: 26,
-      speed: 5,
-      cd: 2,
-      cdMax: 2.2,
-      x: 296,
-      y: 153,
-      flash: 0,
-      swing: 0,
-      stun: 0,
-      alive: true,
+    const def = bossOf(STAGES[g.stageIdx], w);
+    spawn({
+      kind: "boss", name: def.name, sprite: def.sprite, flying: def.flying, ranged: false,
+      hp: Math.round(hpBase * 13), atk: Math.round(atkBase * 3.2), range: 66, speed: 11, cdMax: 2.2, x: 416, y: 230,
     });
   }
   return out;
@@ -355,19 +390,6 @@ export function buildWave(g: GameState): Enemy[] {
    SIMULATION
 ================================================================ */
 
-const GROUND_X = 34;
-
-/** place the roster in a two-rank formation on the friendly side */
-export function layoutUnits(s: GameState) {
-  const formation = [[62,142],[107,149],[51,161],[89,168],[130,158],[115,139],[70,153],[135,167]];
-  for (let i = 0; i < s.units.length; i++) {
-    const u = s.units[i];
-    const [x, y] = formation[i % formation.length];
-    u.x = x + Math.floor(i / formation.length) * 15;
-    u.y = y - Math.floor(i / formation.length) * 7;
-  }
-}
-
 function advanceEffects(w: World, dt: number) {
   w.time += dt;
   w.shake = Math.max(0, w.shake - dt * 6);
@@ -376,185 +398,250 @@ function advanceEffects(w: World, dt: number) {
     w.banner.life -= dt;
     if (w.banner.life <= 0) w.banner = null;
   }
-
   for (const u of w.units) {
-    if (!u.alive) continue;
     u.flash = Math.max(0, u.flash - dt * 5);
     u.swing = Math.max(0, u.swing - dt * 3);
     u.summon = Math.max(0, u.summon - dt * 1.6);
-    u.bob += dt * 2.2;
   }
   for (const f of w.floaters) {
     f.life -= dt * 1.15;
     f.y += f.vy * dt;
-    f.vy += 22 * dt;
+    f.vy += 30 * dt;
   }
   w.floaters = w.floaters.filter((f) => f.life > 0);
+  for (const p of w.puffs) {
+    p.life -= dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vy += 140 * dt;
+  }
+  w.puffs = w.puffs.filter((p) => p.life > 0);
+}
+
+function hurtUnit(g: GameState, u: Unit, raw: number) {
+  const w = g.world;
+  const guarded = u.branch?.id === "warden" && u.hp / u.maxHp > 0.5;
+  const dmg = Math.max(1, Math.round(raw * (guarded ? 0.75 : 1)));
+  u.hp -= dmg;
+  u.flash = 1;
+  addFloater(w, u.x + 4, u.y - 22, `${dmg}`, "#f6757a");
+  if (Math.random() < 0.35) sfx.hurt();
+  if (u.hp > 0) return;
+  u.hp = 0;
+  u.alive = false;
+  burst(w, u.x, u.y - 12, ["#63c74d", "#ffffff", "#3e8948"]);
+  if (u.heroId) {
+    g.baseHp = Math.max(0, g.baseHp - 1);
+    w.shake = 1;
+    addFloater(w, u.x, u.y - 34, "HERO DOWN  -1 HEART", "#e43b44", true);
+    sfx.defeat();
+  } else {
+    addFloater(w, u.x, u.y - 30, "KO", "#e43b44");
+  }
+}
+
+function hitEnemy(g: GameState, e: Enemy, dmg: number, crit: boolean, color = "#ffffff") {
+  const w = g.world;
+  if (!e.alive) return;
+  e.hp -= dmg;
+  e.flash = 1;
+  const boss = e.kind === "boss";
+  addFloater(w, e.x + (Math.random() * 10 - 5), e.y - (boss ? 60 : 30), `${dmg}`, crit ? "#fee761" : color, crit);
+  if (Math.random() < 0.3) sfx.hit();
+  if (e.hp > 0) return;
+  e.alive = false;
+  w.shake = Math.min(1, w.shake + (boss ? 1 : 0.28));
+  burst(w, e.x, e.y - (boss ? 30 : 14), ["#ffffff", "#e43b44", "#feae34"], boss ? 22 : 7);
+  const gold = Math.round((boss ? 220 : 12 + Math.floor(g.wave * 1.4)) * g.goldMul);
+  g.gold += gold;
+  addFloater(w, e.x, e.y - (boss ? 74 : 40), boss ? "BOSS DOWN" : `+${gold}G`, "#feae34", boss);
+  if (boss) g.essence += 4;
+}
+
+const otherBug = (w: World, not: Enemy, x: number, reach: number) =>
+  w.enemies.find((e) => e.alive && e.id !== not.id && Math.abs(e.x - x) < reach);
+
+function nearest<T extends { alive: boolean; x: number; y: number }>(list: T[], x: number, y: number): [T | null, number] {
+  let best: T | null = null;
+  let bestD = Infinity;
+  for (const item of list) {
+    if (!item.alive) continue;
+    const d = Math.abs(item.x - x) + Math.abs(item.y - y) * 0.25;
+    if (d < bestD) { bestD = d; best = item; }
+  }
+  return [best, best ? Math.abs(best.x - x) : Infinity];
+}
+
+/** Fighters on the same side nudge apart in depth, so a melee forms ranks instead of one stack. */
+function separate(list: { x: number; y: number; alive: boolean }[], dt: number) {
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i];
+    if (!a.alive) continue;
+    for (let j = i + 1; j < list.length; j++) {
+      const b = list[j];
+      if (!b.alive || Math.abs(a.x - b.x) > 22 || Math.abs(a.y - b.y) > 16) continue;
+      const push = (a.y >= b.y ? 1 : -1) * 34 * dt;
+      a.y = Math.min(252, Math.max(162, a.y + push));
+      b.y = Math.min(252, Math.max(162, b.y - push));
+    }
+  }
 }
 
 export function stepWorld(g: GameState, dt: number) {
   const w = g.world;
   advanceEffects(w, dt);
+
   for (const e of w.enemies) {
     if (!e.alive) continue;
     e.flash = Math.max(0, e.flash - dt * 5);
     e.swing = Math.max(0, e.swing - dt * 3);
     e.stun = Math.max(0, e.stun - dt);
     e.cd -= dt;
-
-    // find nearest living ally
-    let best: Unit | null = null;
-    let bestD = Infinity;
-    for (const u of w.units) {
-      if (!u.alive) continue;
-      const d = Math.abs(u.x - e.x) + Math.abs(u.y - e.y) * 0.25;
-      if (d < bestD) {
-        bestD = d;
-        best = u;
+    e.moving = false;
+    if (e.stun > 0) continue;
+    const [target] = nearest(w.units, e.x, e.y);
+    if (!target) {
+      // Nobody left to fight: the bug marches into the pond, leaves the arena and costs hearts.
+      e.x -= Math.max(60, e.speed * 1.5) * dt;
+      e.moving = true;
+      if (e.x <= POND_X) {
+        const loss = e.kind === "boss" ? 3 : 1;
+        e.alive = false;
+        g.leaked += 1;
+        g.baseHp = Math.max(0, g.baseHp - loss);
+        w.shake = Math.min(1, w.shake + 0.5);
+        addFloater(w, POND_X + 34, e.y - 24, `-${loss} HEART`, "#e43b44", true);
+        sfx.hurt();
+      }
+      continue;
+    }
+    const dist = Math.abs(target.x - e.x);
+    if (dist > e.range) {
+      e.x += Math.sign(target.x - e.x) * Math.min(dist - e.range, e.speed * dt);
+      // Close most of the gap but keep some depth, so the brawl stays readable instead of one pile.
+      if (Math.abs(target.y - e.y) > LANE) e.y += Math.sign(target.y - e.y) * dt * 16;
+      e.moving = true;
+    } else if (e.cd <= 0) {
+      e.cd = e.cdMax;
+      e.swing = 1;
+      const dmg = e.atk * (0.85 + Math.random() * 0.3);
+      if (e.ranged) {
+        w.projectiles.push({ id: nextId(), x: e.x - 10, y: e.y - 24, dmg, kind: "sting", hostile: true, target: target.id, dir: -1, life: 1.6, perk: null });
+      } else {
+        hurtUnit(g, target, dmg);
       }
     }
-    const targetX = best ? best.x : GROUND_X;
-    const dist = Math.abs(targetX - e.x);
-    if (e.stun <= 0) {
-      if (dist > e.range) {
-        e.x += Math.sign(targetX - e.x) * e.speed * 2.1 * dt;
-        if (best && e.kind !== "bat") e.y += Math.sign(best.y - e.y) * Math.min(Math.abs(best.y - e.y), dt * 4);
-      } else if (e.cd <= 0) {
-        e.cd = e.cdMax;
-        e.swing = 1;
-        if (best) {
-          const dmg = Math.max(1, Math.round(e.atk * (0.85 + Math.random() * 0.3)));
-          best.hp -= dmg;
-          best.flash = 1;
-          addFloater(w, best.x + 4, best.y - 6, `${dmg}`, "#E2705C", 1);
-          if (Math.random() < 0.35) sfx.hurt();
-          if (best.hp <= 0) {
-            best.alive = false;
-            addFloater(w, best.x, best.y - 14, "DOWN", "#B23A2E", 1);
-          }
-        } else {
-          // battering the gate
-          g.baseHp = g.wave % 5 === 0 ? 0 : Math.max(0, g.baseHp - 1);
-          addFloater(w, GROUND_X, 140, "-1", "#B23A2E", 2);
-          sfx.hurt();
-        }
-      }
-    }
-    if (e.x < GROUND_X - 2) e.x = GROUND_X - 2;
   }
 
-  // units attack
   for (const u of w.units) {
     if (!u.alive) continue;
     u.cd -= dt;
-    let best: Enemy | null = null;
-    let bestD = Infinity;
-    for (const e of w.enemies) {
-      if (!e.alive) continue;
-      const d = Math.abs(e.x - u.x);
-      if (d < bestD) {
-        bestD = d;
-        best = e;
-      }
-    }
-    if (!best) continue;
-    if (bestD > u.range) {
-      u.x += Math.sign(best.x - u.x) * Math.min(bestD - u.range, CLASSES[u.cls].speed * g.speedMul * 1.6 * dt);
-      if (!CLASSES[u.cls].ranged) u.y += Math.sign(best.y - u.y) * Math.min(Math.abs(best.y - u.y), dt * 7);
+    u.moving = false;
+    const [target, dist] = nearest(w.enemies, u.x, u.y);
+    if (!target) continue;
+    const def = defOf(u);
+    if (dist > u.range) {
+      u.x += Math.sign(target.x - u.x) * Math.min(dist - u.range, def.speed * dt);
+      if (!def.shot && Math.abs(target.y - u.y) > LANE) u.y += Math.sign(target.y - u.y) * dt * 20;
+      u.moving = true;
       continue;
     }
     if (u.cd > 0) continue;
     u.cd = u.cdMax;
     u.swing = 1;
-    const crit = Math.random() < (u.branch?.name === "Deadeye" ? 0.25 : 0.08);
+    u.swings += 1;
+    const perk = u.branch?.id ?? (u.heroId ? `hero-${u.heroId}` : null);
+    const crit = Math.random() < (perk === "deadeye" ? 0.25 : 0.08);
     let dmg = Math.max(1, Math.round(u.atk * (0.85 + Math.random() * 0.3) * (crit ? 3 : 1)));
-    const def = CLASSES[u.cls];
-    if (u.branch?.name === "Shade" && best.hp / best.maxHp < 0.15) dmg = Math.ceil(best.hp);
-    if (def.ranged) {
-      w.projectiles.push({
-        id: nextId(),
-        x: u.x + 6,
-        y: u.y - 8,
-        vx: u.cls === "mage" ? 150 : 210,
-        vy: 0,
-        dmg,
-        kind: u.cls === "mage" ? "bolt" : "arrow",
-        target: best.id,
-        life: 1.4,
-        pierce: u.branch?.name === "Gale" ? 1 : 0,
-      });
-    } else {
-      hitEnemy(g, best, dmg, crit);
-      if (u.branch?.name === "Beast Cavalry") {
-        u.hp = Math.min(u.maxHp, u.hp + dmg * 0.18);
-        const other = w.enemies.find((e) => e.alive && e.id !== best!.id && Math.abs(e.x - u.x) < u.range);
-        if (other) hitEnemy(g, other, Math.round(dmg * 0.6), false);
-      }
-      if (u.branch?.name === "Lance Master") {
-        const other = w.enemies.find((e) => e.alive && e.id !== best!.id);
-        if (other) hitEnemy(g, other, Math.round(dmg * 0.6), false);
+    if (def.shot) {
+      w.projectiles.push({ id: nextId(), x: u.x + 8, y: u.y - 16, dmg, kind: def.shot, hostile: false, target: target.id, dir: 1, life: 1.6, perk });
+      continue;
+    }
+    if (perk === "shade" && target.hp / target.maxHp < 0.15) dmg = Math.ceil(target.hp);
+    if (perk === "dread" && u.charged) {
+      u.charged = false;
+      dmg = Math.round(dmg * 2.2);
+      target.stun = Math.max(target.stun, 1);
+    }
+    if (perk === "hero-bull") target.stun = Math.max(target.stun, 0.6);
+    hitEnemy(g, target, dmg, crit);
+    if (perk === "veil" && target.alive && target.hp / target.maxHp < 0.5) hitEnemy(g, target, dmg, false);
+    if (perk === "angel") hitEnemy(g, target, Math.max(1, Math.round(dmg * 0.4)), false, "#f77622");
+    if (perk === "beast") {
+      u.hp = Math.min(u.maxHp, u.hp + Math.round(dmg * 0.18));
+      const other = otherBug(w, target, u.x, u.range + 24);
+      if (other) hitEnemy(g, other, Math.round(dmg * 0.6), false);
+    }
+    if (perk === "lance") {
+      const other = otherBug(w, target, target.x, 70);
+      if (other) hitEnemy(g, other, Math.round(dmg * 0.6), false);
+    }
+    if (perk === "paladin" && u.swings % 3 === 0) {
+      const weakest = w.units.filter((ally) => ally.alive && ally.hp < ally.maxHp).sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp)[0];
+      if (weakest) {
+        const heal = Math.round(weakest.maxHp * 0.08);
+        weakest.hp = Math.min(weakest.maxHp, weakest.hp + heal);
+        addFloater(w, weakest.x, weakest.y - 30, `+${heal}`, "#63c74d");
       }
     }
+    if (perk === "harlequin" && Math.random() < 0.2) {
+      g.gold += 5;
+      addFloater(w, target.x, target.y - 44, "+5G", "#feae34");
+    }
+    if (!target.alive) u.kills += 1;
   }
 
-  // projectiles
+  separate(w.units, dt);
+  separate(w.enemies, dt);
+
   for (const p of w.projectiles) {
     p.life -= dt;
-    const target = w.enemies.find((e) => e.id === p.target && e.alive);
-    if (target) {
-      const dx = target.x - p.x;
-      const dy = target.y - 8 - p.y;
-      const d = Math.hypot(dx, dy) || 1;
-      const sp = 220;
-      p.x += (dx / d) * sp * dt;
-      p.y += (dy / d) * sp * dt;
-      if (Math.abs(dx) < 7) {
-        hitEnemy(g, target, p.dmg, false);
-        p.life = -1;
-        if (p.pierce > 0) {
-          const other = w.enemies.find((e) => e.alive && e.id !== target.id && Math.abs(e.x - target.x) < 22);
-          if (other) hitEnemy(g, other, Math.round(p.dmg * 0.5), false);
-        }
-      }
-    } else {
-      p.x += p.vx * dt;
+    const target = p.hostile ? w.units.find((u) => u.id === p.target && u.alive) : w.enemies.find((e) => e.id === p.target && e.alive);
+    if (!target) {
+      p.x += p.dir * 260 * dt;
       p.life -= dt;
+      continue;
+    }
+    const dx = target.x - p.x;
+    const dy = target.y - 16 - p.y;
+    const d = Math.hypot(dx, dy) || 1;
+    p.dir = Math.sign(dx) || p.dir;
+    p.x += (dx / d) * 260 * dt;
+    p.y += (dy / d) * 260 * dt;
+    if (Math.abs(dx) > 8) continue;
+    p.life = -1;
+    if (p.hostile) {
+      hurtUnit(g, target as Unit, p.dmg);
+      continue;
+    }
+    const bug = target as Enemy;
+    hitEnemy(g, bug, p.dmg, false);
+    const half = Math.max(1, Math.round(p.dmg * 0.5));
+    if (p.perk === "gale" || p.perk === "hex") {
+      const other = otherBug(w, bug, bug.x, 60);
+      if (other) hitEnemy(g, other, half, false, "#2ce8f5");
+    } else if (p.perk === "arcanist" || p.perk === "hero-wizard") {
+      for (const other of w.enemies) if (other.alive && other.id !== bug.id && Math.abs(other.x - bug.x) < 40) hitEnemy(g, other, half, false, "#2ce8f5");
     }
   }
   w.projectiles = w.projectiles.filter((p) => p.life > 0);
-
   w.enemies = w.enemies.filter((e) => e.alive);
 }
 
-function hitEnemy(g: GameState, e: Enemy, dmg: number, crit: boolean) {
-  const w = g.world;
-  e.hp -= dmg;
-  e.flash = 1;
-  w.damageDealt += dmg;
-  addFloater(w, e.x, e.y - (e.kind === "boss" ? 22 : 12), `${dmg}`, crit ? "#F2B33D" : "#F2E4C9", crit ? 2 : 1);
-  if (Math.random() < 0.3) sfx.hit();
-  if (e.hp <= 0) {
-    e.alive = false;
-    w.shake = Math.min(1, w.shake + (e.kind === "boss" ? 1 : 0.28));
-    addFloater(w, e.x, e.y - 18, e.kind === "boss" ? "BOSS DOWN" : "+G", "#F2B33D", e.kind === "boss" ? 2 : 1);
-    g.gold += e.kind === "boss" ? 220 : 12 + Math.floor(g.wave * 1.4);
-    if (e.kind === "boss") g.essence += 4;
-  }
-}
-
 /* ================================================================
-   REACT HOOK
+   RUN SETUP AND SAVED PROGRESS
 ================================================================ */
 
 export interface Actions {
-  startRun: (stageIdx: number) => void;
+  startRun: (stageIdx: number, heroId: string) => void;
+  unlockHero: (heroId: string) => void;
   spin: () => void;
   nudge: (col: number) => void;
   armBlast: () => void;
   blast: (cell: number) => void;
   startWave: () => void;
   select: (id: number | null) => void;
-  absorb: (carryId: number, fodderId: number) => void;
+  absorb: (carryId: number) => void;
   absorbAll: (carryId: number) => void;
   chooseBranch: (b: Branch) => void;
   chooseCore: (c: CoreDef) => void;
@@ -570,63 +657,45 @@ export interface Actions {
 }
 
 const QUESTS = [
-  { id: "q-spin", text: "Spin the reels 12 times", target: 12, reward: "+120 Gold" },
-  { id: "q-absorb", text: "Absorb 6 units into a carry", target: 6, reward: "+1 free spin" },
-  { id: "q-wave", text: "Clear 3 waves", target: 3, reward: "+200 Gold" },
+  { id: "q-spin", text: "Spin the board 12 times", target: 12, reward: "+120 gold" },
+  { id: "q-absorb", text: "Absorb 6 companions", target: 6, reward: "+1 free spin" },
+  { id: "q-wave", text: "Clear 3 waves", target: 3, reward: "+200 gold" },
 ];
 
-function initialState(): GameState {
-  return {
-    phase: "prepare",
-    stageIdx: 0,
-    wave: 1,
-    gold: 0,
-    essence: 0,
-    originite: 0,
-    baseHp: 6,
-    baseMax: 6,
-    spinsLeft: 6,
-    spinCost: 100,
-    spinsUsed: 0,
-    totalSpins: 0,
-    grid: ["archer", "spearman", "warrior", "cavalry", "archer", "mage", "spearman", "warrior", "cavalry"],
-    spinning: false,
-    freeSpin: false,
-    nudgesLeft: 1,
-    blastArmed: false,
-    blastUsed: false,
-    paused: false,
-    speed: 1,
-    usedSupply: false,
-    usedTonic: false,
-    armyMax: 7,
-    units: [],
-    cores: [],
-    items: [],
-    itemPool: [],
-    coreCountdown: 5,
-    coreOffer: null,
-    promotion: null,
-    odds: { advanced: 15, rare: 3, legendary: 0.1, prism: 0.02 },
-    oddsBonus: 0,
-    atkMul: 1,
-    hpMul: 1,
-    speedMul: 1,
-    rangeAdd: 0,
-    cdMul: 1,
-    selected: null,
-    log: [],
-    world: emptyWorld(),
-    lastLines: [],
-    lastSummons: [],
-    jackpotTimer: 0,
-    quests: QUESTS.map((q) => ({ ...q, progress: 0, claimed: false })),
-    research: {},
-    runOriginite: 0,
-    result: null,
-    autoNext: false,
-    tick: 0,
-  };
+interface Saved {
+  gems: number;
+  research: Record<string, number>;
+  unlocked: string[];
+  hero: string;
+}
+
+const starters = () => HEROES.filter((hero) => hero.cost === 0).map((hero) => hero.id);
+
+function loadSaved(): Saved {
+  const saved: Saved = { gems: 0, research: {}, unlocked: starters(), hero: HEROES[0].id };
+  try {
+    saved.gems = Math.max(0, parseInt(localStorage.getItem("frogue.gems") ?? "0", 10) || 0);
+    const research: unknown = JSON.parse(localStorage.getItem("frogue.research") ?? "{}");
+    for (const def of RESEARCH) {
+      const value = (research as Record<string, unknown> | null)?.[def.id];
+      if (typeof value === "number" && Number.isFinite(value)) saved.research[def.id] = Math.max(0, Math.min(def.max, Math.floor(value)));
+    }
+    const heroes: unknown = JSON.parse(localStorage.getItem("frogue.heroes") ?? "[]");
+    if (Array.isArray(heroes)) for (const id of heroes) if (HEROES.some((hero) => hero.id === id) && !saved.unlocked.includes(id)) saved.unlocked.push(id);
+    const hero = localStorage.getItem("frogue.hero");
+    if (hero && saved.unlocked.includes(hero)) saved.hero = hero;
+  } catch {
+    /* Storage can be disabled or hold junk; start fresh. */
+  }
+  return saved;
+}
+
+function store(key: string, value: string) {
+  try {
+    localStorage.setItem(`frogue.${key}`, value);
+  } catch {
+    /* Storage can be disabled. */
+  }
 }
 
 function refreshShop(s: GameState) {
@@ -635,72 +704,184 @@ function refreshShop(s: GameState) {
     const j = Math.floor(Math.random() * (i + 1));
     [pool[i], pool[j]] = [pool[j], pool[i]];
   }
-  s.itemPool = pool.slice(0, 5);
+  s.itemPool = pool.slice(0, 4);
 }
 
-function createRun(stageIdx = 0, research: Record<string, number> = {}, originite = 0) {
-  const s = initialState();
-  s.stageIdx = stageIdx;
-  s.research = research;
-  s.originite = originite;
-  s.gold = 420 + (research.supply ?? 0) * 120;
-  s.essence = 4;
-  s.armyMax += research.army ?? 0;
-  s.odds = oddsFromResearch(research);
-  s.units = (["archer", "warrior", "mage", "spearman", "cavalry"] as const).map((cls) => {
-    const u = newUnit(cls, cls === "cavalry" ? "advanced" : "normal", s);
-    u.summon = 0;
-    return u;
-  });
-  s.world.units = s.units;
+function createRun(stageIdx: number, saved: Saved): GameState {
+  const heroDef = saved.unlocked.includes(saved.hero) ? heroById(saved.hero) : HEROES[0];
+  const research = saved.research;
+  const s: GameState = {
+    started: false,
+    phase: "prepare",
+    stageIdx,
+    heroId: heroDef.id,
+    hero: blankUnit("warrior", "normal", heroDef.id),
+    wave: 1,
+    gold: 420 + (research.supply ?? 0) * 120,
+    essence: 4,
+    gems: saved.gems,
+    unlocked: saved.unlocked,
+    baseHp: heroDef.hearts,
+    baseMax: heroDef.hearts,
+    spinMax: 6,
+    spinsLeft: 6,
+    spinCost: 100,
+    totalSpins: 0,
+    grid: ["archer", "spearman", "warrior", "cavalry", "archer", "mage", "spearman", "warrior", "cavalry"],
+    spinning: false,
+    freeSpin: false,
+    nudgeMax: 1,
+    nudgesLeft: 1,
+    blastArmed: false,
+    blastUsed: false,
+    usedSupply: false,
+    usedTonic: false,
+    paused: false,
+    speed: 1,
+    armyMax: 7 + (research.army ?? 0),
+    units: [],
+    cores: [],
+    items: [],
+    itemPool: [],
+    coreCountdown: 5,
+    coreOffer: null,
+    promotion: null,
+    odds: oddsFromResearch(research),
+    oddsBonus: 0,
+    atkMul: 1,
+    hpMul: 1,
+    goldMul: 1,
+    rangeAdd: 0,
+    cdMul: 1,
+    selected: null,
+    log: [],
+    world: emptyWorld(),
+    bugsTotal: 0,
+    leaked: 0,
+    lastLines: [],
+    quests: QUESTS.map((q) => ({ ...q, progress: 0, claimed: false })),
+    research,
+    runGems: 0,
+    result: null,
+    tick: 0,
+  };
+  // Hero perks. The text for each lives in HEROES[].perk.
+  if (heroDef.id === "knight") s.hpMul += 0.15;
+  if (heroDef.id === "wizard") s.oddsBonus += 6;
+  if (heroDef.id === "rogue") { s.nudgeMax = 2; s.freeSpin = true; }
+  if (heroDef.id === "ranger") { s.spinMax = 7; s.rangeAdd += 20; }
+  if (heroDef.id === "king") { s.gold += 200; s.goldMul = 1.25; s.armyMax += 1; }
+  s.spinsLeft = s.spinMax;
+  s.nudgesLeft = s.nudgeMax;
+  s.units = (["archer", "warrior", "spearman"] as const).map((cls) => blankUnit(cls, "normal", null));
+  recomputeStats(s);
+  for (const u of [s.hero, ...s.units]) u.hp = u.maxHp;
   s.world.enemies = buildWave(s);
+  s.bugsTotal = s.world.enemies.length;
   layoutUnits(s);
   refreshShop(s);
-  pushLog(s, `Entered ${STAGES[stageIdx].name}.`);
+  pushLog(s, `${heroDef.name} enters ${STAGES[stageIdx].name}.`);
   return s;
 }
 
+/* ---- spin resolution: every winning line summons a companion ---- */
+
+function resolveSpin(s: GameState) {
+  const lines = evalLines(s.grid);
+  s.lastLines = lines.map((l) => PAYLINES.indexOf(l.line));
+  if (lines.length === 0) {
+    pushLog(s, "No line. Nudge a reel or spin again.");
+    return;
+  }
+  const jackpot = isJackpot(s.grid);
+  const crossing = new Set<number>();
+  for (let i = 0; i < lines.length; i++) {
+    for (let j = i + 1; j < lines.length; j++) {
+      if (lines[i].cells.some((c) => lines[j].cells.includes(c))) { crossing.add(i); crossing.add(j); }
+    }
+  }
+  const crossed = s.cores.some((c) => c.id === "golden-lever");
+  const tiers: Rarity[] = ["normal", "advanced", "rare", "legendary", "prism"];
+  const summoned: Unit[] = [];
+  lines.forEach((line, i) => {
+    if (s.units.length + summoned.length >= s.armyMax) return;
+    let rarity = rollRarity(s.odds, s.oddsBonus + (jackpot ? 25 : 0));
+    if (crossed && crossing.has(i)) rarity = tiers[Math.min(tiers.indexOf(rarity) + 1, tiers.length - 1)];
+    summoned.push(newUnit(line.cls, rarity));
+  });
+  if (jackpot && summoned.length) summoned[summoned.length - 1].rarity = "prism";
+  s.units.push(...summoned);
+  recomputeStats(s);
+  for (const u of summoned) u.hp = u.maxHp;
+  layoutUnits(s);
+
+  const names = summoned.length ? summoned.map((u) => defOf(u).name).join(", ") : "Army full";
+  const count = `${lines.length} winning ${lines.length === 1 ? "line" : "lines"}`;
+  if (jackpot) {
+    s.world.shake = 1;
+    s.world.flash = 1;
+    s.world.banner = { text: "JACKPOT", sub: "ALL EIGHT LINES PAY", life: 3, color: "#fee761" };
+    s.essence += 2;
+    s.freeSpin = true;
+    s.spinsLeft += 1;
+    sfx.jackpot();
+  } else if (lines.length >= 5) {
+    s.essence += 2;
+    s.world.banner = { text: `${lines.length} LINES`, sub: "+2 DEW", life: 2, color: "#2ce8f5" };
+    sfx.win();
+  } else {
+    s.world.shake = 0.35;
+    s.world.banner = { text: names.toUpperCase(), sub: summoned.length ? "JOINS THE FIGHT" : "ABSORB A COMPANION TO MAKE ROOM", life: 1.8, color: "#fee761" };
+    sfx.win();
+  }
+  if (summoned.length) sfx.croak();
+  pushLog(s, `${count}: ${names}.`);
+}
+
+/* ================================================================
+   REACT HOOK
+================================================================ */
+
 export function useGame() {
   const gref = useRef<GameState>(null!);
-  if (!gref.current) gref.current = createRun();
+  if (!gref.current) gref.current = createRun(0, loadSaved());
   const [, force] = useReducer((x: number) => x + 1, 0);
   const g = gref.current;
-  const rafRef = useRef<number | null>(null);
-  const lastRef = useRef<number>(0);
   const spinTimer = useRef<number | null>(null);
 
-  // main loop
   useEffect(() => {
+    let raf = 0;
+    let last = 0;
     const loop = (t: number) => {
-      const dt = Math.min(0.05, (t - (lastRef.current || t)) / 1000);
-      lastRef.current = t;
+      const dt = Math.min(0.05, (t - (last || t)) / 1000);
+      last = t;
       const s = gref.current;
       if (s.phase === "battle" && !s.paused) {
         for (let i = 0; i < s.speed; i++) stepWorld(s, dt);
-        if (s.world.enemies.length === 0) {
+        if (s.baseHp <= 0) {
+          s.phase = "defeat";
+          s.result = { won: false, wave: s.wave, gems: s.runGems, gold: 0, final: false, leaked: s.leaked };
+          sfx.defeat();
+          force();
+        } else if (s.world.enemies.length === 0) {
+          const stage = STAGES[s.stageIdx];
+          const final = s.wave === stage.waves;
+          const interest = Math.min(5, Math.floor(s.gold / 100)) * 4 * (s.research.interest ?? 0);
+          const saved = s.cores.some((c) => c.id === "coin-sack") ? s.spinsLeft * 45 : 0;
+          const gold = 400 + s.wave * 30 + interest + saved;
+          const gems = 8 + s.wave + (final ? 60 : 0);
           s.phase = "clear";
-          const bonus = 400 + s.wave * 30 + Math.min(5, Math.floor(s.gold / 100)) * 4 * (s.research.interest ?? 0);
-          s.gold += bonus;
+          s.gold += gold;
           s.essence += s.wave % 5 === 0 ? 5 : 3;
-          if (s.cores.some((c) => c.id === "coin-sack")) s.gold += s.spinsLeft * 45;
-          s.runOriginite += 8 + s.wave;
-          s.originite += 8 + s.wave;
-          try {
-            localStorage.setItem("slotbound.originite", String(s.originite));
-          } catch {
-            /* storage unavailable */
-          }
+          s.runGems += gems;
+          s.gems += gems;
+          store("gems", String(s.gems));
           const q = s.quests.find((x) => x.id === "q-wave");
           if (q && !q.claimed) q.progress = Math.min(q.target, q.progress + 1);
-          s.result = { won: true, wave: s.wave, originite: 8 + s.wave };
-          s.world.banner = { text: "WAVE CLEAR", sub: `+${bonus} GOLD`, life: 2.2, color: "#F2B33D" };
+          s.result = { won: true, wave: s.wave, gems, gold, final, leaked: s.leaked };
+          pushLog(s, `Wave ${s.wave} cleared: +${gold} gold.`);
           sfx.win();
           refreshShop(s);
-          force();
-        } else if (s.baseHp <= 0) {
-          s.phase = "defeat";
-          s.result = { won: false, wave: s.wave, originite: s.runOriginite };
-          sfx.defeat();
           force();
         } else if (t - s.tick >= 100) {
           s.tick = t;
@@ -709,473 +890,363 @@ export function useGame() {
       } else if (!s.paused) {
         advanceEffects(s.world, dt);
       }
-      rafRef.current = requestAnimationFrame(loop);
+      raf = requestAnimationFrame(loop);
     };
-    rafRef.current = requestAnimationFrame(loop);
+    raf = requestAnimationFrame(loop);
     return () => {
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      cancelAnimationFrame(raf);
       if (spinTimer.current) window.clearTimeout(spinTimer.current);
     };
   }, []);
 
-  const actions = useMemo<Actions>(() => ({
-    startRun: (stageIdx) => {
-      if (!STAGES[stageIdx]) return;
-      enableAudio();
-      if (spinTimer.current) window.clearTimeout(spinTimer.current);
-      const { research, originite, speed } = gref.current;
-      gref.current = { ...createRun(stageIdx, research, originite), speed };
-      force();
-    },
-
-    spin: () => {
-      const s = gref.current;
-      if (s.spinning || s.phase !== "prepare" || s.paused || s.coreOffer || s.promotion) return;
-      if (s.spinsLeft <= 0) {
-        pushLog(s, "NO SPINS LEFT THIS WAVE");
-        force();
-        return;
-      }
-      if (s.gold < s.spinCost && !s.freeSpin) {
-        pushLog(s, "NOT ENOUGH GOLD");
-        force();
-        return;
-      }
-      enableAudio();
-      sfx.reel();
-      s.spinning = true;
-      s.lastLines = [];
-      s.lastSummons = [];
-      if (!s.freeSpin) s.gold -= s.spinCost;
-      s.freeSpin = false;
-      s.spinsLeft -= 1;
-      s.spinsUsed += 1;
-      s.totalSpins += 1;
-      s.spinCost += 50;
-      s.blastArmed = false;
-
-      const q = s.quests.find((x) => x.id === "q-spin");
+  const actions = useMemo<Actions>(() => {
+    const busy = (s: GameState) => s.phase !== "prepare" || s.spinning || s.paused || Boolean(s.coreOffer || s.promotion);
+    const quest = (s: GameState, id: string) => {
+      const q = s.quests.find((x) => x.id === id);
       if (q && !q.claimed) q.progress = Math.min(q.target, q.progress + 1);
-
-      // roll the result now, reveal after the reel animation
-      const grid: ClassId[] = [];
-      for (let i = 0; i < 9; i++) grid.push(rollSymbol());
-      if (s.totalSpins === 1) grid[1] = grid[2] = grid[0];
-      if (s.cores.some((c) => c.id === "torn-note") && s.totalSpins % 6 === 0) {
-        grid[Math.floor(Math.random() * 9)] = "jester";
-      }
-      s.grid = grid;
-
-      if (spinTimer.current) window.clearTimeout(spinTimer.current);
-      spinTimer.current = window.setTimeout(() => {
-        const st = gref.current;
-        st.spinning = false;
-        resolveSpin(st);
-        if (st.totalSpins >= st.coreCountdown && st.cores.length < CORES.length && !st.coreOffer) {
-          const pool = CORES.filter((c) => !st.cores.some((x) => x.id === c.id));
-          st.coreOffer = pool.sort(() => Math.random() - 0.5).slice(0, 3);
-          st.coreCountdown = st.totalSpins + 10;
-        }
-        force();
-      }, 820);
-      force();
-    },
-
-    nudge: (col) => {
-      const s = gref.current;
-      if (s.spinning || s.phase !== "prepare" || s.paused || s.coreOffer || s.promotion || col < 0 || col > 2) return;
-      if (s.nudgesLeft <= 0) {
-        pushLog(s, "NO NUDGES LEFT THIS WAVE");
-        force();
-        return;
-      }
-      enableAudio();
-      sfx.stop();
-      const ids = [col, col + 3, col + 6];
-      const last = s.grid[ids[2]];
-      s.grid[ids[2]] = s.grid[ids[1]];
-      s.grid[ids[1]] = s.grid[ids[0]];
-      s.grid[ids[0]] = last;
-      s.lastLines = [];
-      s.lastSummons = [];
-      const lines = evalLines(s.grid);
-      if (lines.length > 0) {
-        s.nudgesLeft -= 1;
-        resolveSpin(s);
-        pushLog(s, "NUDGE HIT A LINE");
-      } else {
-        pushLog(s, "NUDGE MISSED — FREE");
-      }
-      force();
-    },
-
-    armBlast: () => {
-      const s = gref.current;
-      if (s.phase !== "prepare" || s.spinning || s.blastUsed) return;
-      s.blastArmed = !s.blastArmed;
-      force();
-    },
-
-    blast: (cell) => {
-      const s = gref.current;
-      if (!s.blastArmed || s.blastUsed || s.spinning || s.paused) return;
-      const sym = s.grid[cell];
-      const count = s.grid.filter((x) => x === sym).length;
-      if (!sym || count < 2) {
-        pushLog(s, "Choose a symbol with at least one matching face.");
-        force();
-        return;
-      }
-      for (let i = 0; i < 9; i++) if (s.grid[i] === sym) s.grid[i] = rollSymbol();
-      s.blastArmed = false;
-      s.blastUsed = true;
-      sfx.absorb();
-      resolveSpin(s);
-      pushLog(s, "BLAST CLEARED THE BOARD");
-      force();
-    },
-
-    startWave: () => {
-      const s = gref.current;
-      if (s.phase !== "prepare" || s.spinning || s.paused || s.coreOffer || s.promotion) return;
-      enableAudio();
-      const stage = STAGES[s.stageIdx];
-      const enemies = s.world.enemies;
-      s.world = emptyWorld();
-      s.world.units = s.units;
-      s.world.enemies = enemies;
-      layoutUnits(s);
-      for (let i = 0; i < s.units.length; i++) {
-        const u = s.units[i];
-        u.hp = u.maxHp;
-        u.alive = true;
-        u.cd = Math.random() * 0.6;
-      }
-      const wl = s.wave % 10 === 0 ? "BOSS WAVE" : s.wave % 5 === 0 ? "JUDGEMENT WAVE" : `WAVE ${s.wave}`;
-      s.world.banner = {
-        text: wl,
-        sub: stage.name,
-        life: 2.4,
-        color: s.wave % 5 === 0 ? "#B23A2E" : "#F2B33D",
-      };
-      s.phase = "battle";
-      pushLog(s, `${wl} BEGINS`);
-      force();
-    },
-
-    nextWave: () => {
-      const s = gref.current;
-      if (s.phase !== "clear") return;
-      s.wave += 1;
-      s.phase = "prepare";
-      s.spinsLeft = 6;
-      s.spinCost = 100;
-      s.spinsUsed = 0;
-      s.nudgesLeft = 1;
-      s.blastArmed = false;
-      s.blastUsed = false;
-      s.lastLines = [];
-      s.lastSummons = [];
-      s.selected = null;
-      s.result = null;
-      s.world = emptyWorld();
-      s.units = s.units.filter((u) => u.alive);
-      s.world.units = s.units;
-      s.world.enemies = buildWave(s);
-      layoutUnits(s);
-      for (const u of s.units) u.hp = u.maxHp;
-      const stage = STAGES[Math.min(s.stageIdx, STAGES.length - 1)];
-      pushLog(s, `PREPARE FOR WAVE ${s.wave} — ${stage.name}`);
-      force();
-    },
-
-    select: (id) => {
-      gref.current.selected = id;
-      force();
-    },
-
-    absorb: (carryId, fodderId) => {
-      const s = gref.current;
-      if (s.phase !== "prepare" || s.promotion || s.spinning || s.paused) return;
-      const carry = s.units.find((u) => u.id === carryId);
-      const fodder = s.units.find((u) => u.id === fodderId);
-      if (!carry || !fodder || fodder.pinned || carry.id === fodder.id) return;
-      const gain = 1 + RARITIES[fodder.rarity].mul;
-      carry.absorbXp += gain;
+    };
+    /** Fold one companion into the carry. Returns true when the carry earns a promotion. */
+    const fold = (s: GameState, carry: Unit, fodder: Unit) => {
       carry.absorb += 1;
       s.units = s.units.filter((u) => u.id !== fodder.id);
-      s.world.units = s.units;
-      layoutUnits(s);
-      sfx.absorb();
-      addFloater(s.world, carry.x, carry.y - 18, "ABSORB", "#F2B33D", 1);
-      pushLog(s, `${RARITIES[fodder.rarity].name} ${CLASSES[fodder.cls].name} absorbed into ${CLASSES[carry.cls].name}`);
-      const q = s.quests.find((x) => x.id === "q-absorb");
-      if (q && !q.claimed) q.progress = Math.min(q.target, q.progress + 1);
+      quest(s, "q-absorb");
+      const stars = carry.absorb >= 12 ? 3 : carry.absorb >= 5 ? 2 : 1;
+      if (stars <= carry.stars) return false;
+      carry.stars = stars;
+      if (!carry.branch) s.promotion = { unitId: carry.id, options: CLASSES[carry.cls].branches };
+      return Boolean(s.promotion);
+    };
+    const fodderFor = (s: GameState, carryId: number) =>
+      s.units.filter((u) => u.id !== carryId && !u.pinned).sort((a, b) => RARITIES[a.rarity].mul * (1 + a.absorb) - RARITIES[b.rarity].mul * (1 + b.absorb));
 
-      if (carry.absorb >= 5 && carry.stars < 2) {
-        carry.stars = 2;
-        s.promotion = { unitId: carry.id, options: CLASSES[carry.cls].branches };
-      } else if (carry.absorb >= 12 && carry.stars < 3) {
-        carry.stars = 3;
-        s.promotion = { unitId: carry.id, options: CLASSES[carry.cls].branches };
-      }
-      recomputeStats(s);
-      force();
-    },
+    return {
+      startRun: (stageIdx, heroId) => {
+        const old = gref.current;
+        if (!STAGES[stageIdx] || !old.unlocked.includes(heroId)) return;
+        enableAudio();
+        if (spinTimer.current) window.clearTimeout(spinTimer.current);
+        store("hero", heroId);
+        gref.current = { ...createRun(stageIdx, { gems: old.gems, research: old.research, unlocked: old.unlocked, hero: heroId }), speed: old.speed, started: true };
+        force();
+      },
 
-    absorbAll: (carryId) => {
-      const s = gref.current;
-      if (s.phase !== "prepare" || s.promotion || s.spinning || s.paused) return;
-      const fodder = s.units
-        .filter((u) => u.id !== carryId && !u.pinned)
-        .sort((a, b) => RARITIES[a.rarity].mul - RARITIES[b.rarity].mul);
-      for (const f of fodder) {
-        if (s.units.length <= 1) break;
+      unlockHero: (heroId) => {
+        const s = gref.current;
+        const hero = HEROES.find((entry) => entry.id === heroId);
+        if (!hero || s.unlocked.includes(heroId) || s.gems < hero.cost) return;
+        s.gems -= hero.cost;
+        s.unlocked = [...s.unlocked, heroId];
+        store("gems", String(s.gems));
+        store("heroes", JSON.stringify(s.unlocked));
+        sfx.win();
+        force();
+      },
+
+      spin: () => {
+        const s = gref.current;
+        if (busy(s)) return;
+        if (s.spinsLeft <= 0) { pushLog(s, "No spins left this wave. Time to fight."); force(); return; }
+        if (s.gold < s.spinCost && !s.freeSpin) { pushLog(s, "Not enough gold to spin."); force(); return; }
+        enableAudio();
+        sfx.reel();
+        s.spinning = true;
+        s.lastLines = [];
+        if (!s.freeSpin) s.gold -= s.spinCost;
+        s.freeSpin = false;
+        s.spinsLeft -= 1;
+        s.totalSpins += 1;
+        s.spinCost += 50;
+        s.blastArmed = false;
+        quest(s, "q-spin");
+
+        // Roll the result now, reveal it once the reels stop.
+        const grid: ClassId[] = [];
+        for (let i = 0; i < 9; i++) grid.push(rollSymbol());
+        if (s.totalSpins === 1) grid[1] = grid[2] = grid[0];
+        if (s.cores.some((c) => c.id === "torn-note") && s.totalSpins % 6 === 0) grid[Math.floor(Math.random() * 9)] = "jester";
+        s.grid = grid;
+
+        if (spinTimer.current) window.clearTimeout(spinTimer.current);
+        spinTimer.current = window.setTimeout(() => {
+          const st = gref.current;
+          st.spinning = false;
+          sfx.stop();
+          resolveSpin(st);
+          if (st.totalSpins >= st.coreCountdown && st.cores.length < CORES.length && !st.coreOffer) {
+            const pool = CORES.filter((c) => !st.cores.some((x) => x.id === c.id));
+            st.coreOffer = pool.sort(() => Math.random() - 0.5).slice(0, 3);
+            st.coreCountdown = st.totalSpins + 10;
+          }
+          force();
+        }, 820);
+        force();
+      },
+
+      nudge: (col) => {
+        const s = gref.current;
+        if (busy(s) || col < 0 || col > 2) return;
+        if (s.nudgesLeft <= 0) { pushLog(s, "No nudges left this wave."); force(); return; }
+        enableAudio();
+        sfx.stop();
+        const ids = [col, col + 3, col + 6];
+        const last = s.grid[ids[2]];
+        s.grid[ids[2]] = s.grid[ids[1]];
+        s.grid[ids[1]] = s.grid[ids[0]];
+        s.grid[ids[0]] = last;
+        s.lastLines = [];
+        if (evalLines(s.grid).length > 0) {
+          s.nudgesLeft -= 1;
+          resolveSpin(s);
+          pushLog(s, "Nudge hit a line.");
+        } else {
+          pushLog(s, "Nudge missed. It stays free.");
+        }
+        force();
+      },
+
+      armBlast: () => {
+        const s = gref.current;
+        if (s.phase !== "prepare" || s.spinning || s.blastUsed) return;
+        s.blastArmed = !s.blastArmed;
+        if (s.blastArmed) pushLog(s, "Pick a symbol on the board to reroll.");
+        force();
+      },
+
+      blast: (cell) => {
+        const s = gref.current;
+        if (!s.blastArmed || s.blastUsed || s.spinning || s.paused) return;
+        const sym = s.grid[cell];
+        if (!sym || s.grid.filter((x) => x === sym).length < 2) {
+          pushLog(s, "Pick a symbol that appears at least twice.");
+          force();
+          return;
+        }
+        for (let i = 0; i < 9; i++) if (s.grid[i] === sym) s.grid[i] = rollSymbol();
+        s.blastArmed = false;
+        s.blastUsed = true;
+        s.lastLines = [];
+        sfx.absorb();
+        resolveSpin(s);
+        force();
+      },
+
+      startWave: () => {
+        const s = gref.current;
+        if (busy(s)) return;
+        enableAudio();
+        const enemies = s.world.enemies;
+        s.world = emptyWorld();
+        s.world.enemies = enemies;
+        s.bugsTotal = enemies.length;
+        s.leaked = 0;
+        layoutUnits(s);
+        for (const u of s.world.units) {
+          u.hp = u.maxHp;
+          u.alive = true;
+          u.charged = true;
+          u.swings = 0;
+          u.cd = Math.random() * 0.6;
+        }
+        const kind = waveKind(s.wave);
+        s.world.banner = {
+          text: kind === "boss" ? "BOSS BATTLE" : kind === "elite" ? "ELITE BATTLE" : `WAVE ${s.wave}`,
+          sub: STAGES[s.stageIdx].name.toUpperCase(),
+          life: 2.2,
+          color: kind === "normal" ? "#fee761" : "#e43b44",
+        };
+        s.phase = "battle";
+        s.selected = null;
+        s.blastArmed = false;
+        pushLog(s, `Wave ${s.wave} begins.`);
+        force();
+      },
+
+      nextWave: () => {
+        const s = gref.current;
+        if (s.phase !== "clear") return;
+        s.wave += 1;
+        s.phase = "prepare";
+        s.spinsLeft = s.spinMax;
+        s.spinCost = 100;
+        s.nudgesLeft = s.nudgeMax;
+        s.freeSpin = s.freeSpin || s.heroId === "rogue";
+        s.blastArmed = false;
+        s.blastUsed = false;
+        s.lastLines = [];
+        s.selected = null;
+        s.result = null;
+        s.world = emptyWorld();
+        // Fallen companions are gone for good; the hero gets back up.
+        s.units = s.units.filter((u) => u.alive);
+        s.hero.alive = true;
+        recomputeStats(s);
+        for (const u of [s.hero, ...s.units]) u.hp = u.maxHp;
+        s.world.enemies = buildWave(s);
+        s.bugsTotal = s.world.enemies.length;
+        layoutUnits(s);
+        pushLog(s, `Prepare for wave ${s.wave}.`);
+        force();
+      },
+
+      select: (id) => {
+        gref.current.selected = id;
+        force();
+      },
+
+      absorb: (carryId) => {
+        const s = gref.current;
+        if (busy(s)) return;
         const carry = s.units.find((u) => u.id === carryId);
-        if (!carry) break;
-        const gain = 1 + RARITIES[f.rarity].mul;
-        carry.absorbXp += gain;
-        carry.absorb += 1;
-        s.units = s.units.filter((u) => u.id !== f.id);
-        s.world.units = s.units;
-        const q = s.quests.find((x) => x.id === "q-absorb");
-        if (q && !q.claimed) q.progress = Math.min(q.target, q.progress + 1);
-        if (carry.absorb >= 5 && carry.stars < 2) {
-          carry.stars = 2;
-          s.promotion = { unitId: carry.id, options: CLASSES[carry.cls].branches };
-          break;
+        const fodder = fodderFor(s, carryId)[0];
+        if (!carry || !fodder) return;
+        fold(s, carry, fodder);
+        recomputeStats(s);
+        layoutUnits(s);
+        sfx.absorb();
+        addFloater(s.world, carry.x, carry.y - 34, "ABSORB", "#fee761");
+        pushLog(s, `${unitName(fodder)} absorbed into ${unitName(carry)}.`);
+        force();
+      },
+
+      absorbAll: (carryId) => {
+        const s = gref.current;
+        if (busy(s)) return;
+        const carry = s.units.find((u) => u.id === carryId);
+        if (!carry) return;
+        let count = 0;
+        for (const fodder of fodderFor(s, carryId)) {
+          count += 1;
+          if (fold(s, carry, fodder)) break;
         }
-        if (carry.absorb >= 12 && carry.stars < 3) {
-          carry.stars = 3;
-          s.promotion = { unitId: carry.id, options: CLASSES[carry.cls].branches };
-          break;
+        if (!count) return;
+        recomputeStats(s);
+        layoutUnits(s);
+        sfx.absorb();
+        addFloater(s.world, carry.x, carry.y - 34, "ABSORB", "#fee761");
+        pushLog(s, `${count} ${count === 1 ? "companion" : "companions"} absorbed into ${unitName(carry)}.`);
+        force();
+      },
+
+      chooseBranch: (b) => {
+        const s = gref.current;
+        const u = s.units.find((x) => x.id === s.promotion?.unitId);
+        if (u) {
+          pushLog(s, `${defOf(u).name} promoted to ${b.name}.`);
+          u.branch = b;
+          if (b.id === "fool") s.oddsBonus += 5;
         }
-      }
-      sfx.absorb();
-      layoutUnits(s);
-      recomputeStats(s);
-      force();
-    },
+        s.promotion = null;
+        recomputeStats(s);
+        sfx.win();
+        force();
+      },
 
-    chooseBranch: (b) => {
-      const s = gref.current;
-      const u = s.units.find((x) => x.id === s.promotion?.unitId);
-      if (u) {
-        u.branch = b;
-        pushLog(s, `${CLASSES[u.cls].name} promoted to ${b.name}`);
-      }
-      s.promotion = null;
-      recomputeStats(s);
-      sfx.win();
-      force();
-    },
-
-    chooseCore: (c) => {
-      const s = gref.current;
-      s.cores.push(c);
-      s.coreOffer = null;
-      if (c.id === "weighted-faces") {
-        s.odds.advanced += 4;
-        s.odds.rare += 2.2;
-        s.odds.legendary += 0.5;
-      }
-      if (c.id === "blood-ledger") recomputeStats(s);
-      pushLog(s, `CORE INSTALLED: ${c.name.toUpperCase()}`);
-      sfx.win();
-      force();
-    },
-
-    buyItem: (item) => {
-      const s = gref.current;
-      if (s.phase !== "prepare" || s.essence < item.cost || !s.itemPool.includes(item)) return;
-      s.essence -= item.cost;
-      s.items.push(item);
-      s.itemPool = s.itemPool.filter((entry) => entry.id !== item.id);
-      if (item.id === "whetstone") s.atkMul += 0.12;
-      if (item.id === "ironhide") s.hpMul += 0.15;
-      if (item.id === "longscope") s.rangeAdd += 18;
-      if (item.id === "banner") {
-        s.armyMax += 1;
-        s.atkMul += 0.08;
-      }
-      if (item.id === "loaded-die") s.oddsBonus += 3;
-      if (item.id === "heartstone") {
-        s.baseMax += 1;
-        s.baseHp = Math.min(s.baseMax, s.baseHp + 1);
-      }
-      if (item.id === "war-drum") s.cdMul *= 0.88;
-      if (item.id === "spyglass") s.gold += 60;
-      recomputeStats(s);
-      pushLog(s, `Purchased ${item.name}.`);
-      sfx.coin();
-      force();
-    },
-
-    rerollShop: () => {
-      const s = gref.current;
-      if (s.phase !== "prepare" || s.gold < 60) return;
-      s.gold -= 60;
-      refreshShop(s);
-      sfx.click();
-      force();
-    },
-
-    claimQuest: (id) => {
-      const s = gref.current;
-      const q = s.quests.find((x) => x.id === id);
-      if (!q || q.claimed || q.progress < q.target) return;
-      q.claimed = true;
-      if (id === "q-spin") s.gold += 120;
-      if (id === "q-absorb") { s.freeSpin = true; s.spinsLeft += 1; }
-      if (id === "q-wave") s.gold += 200;
-      sfx.coin();
-      force();
-    },
-
-    buyResearch: (id) => {
-      const s = gref.current;
-      const def = RESEARCH.find((entry) => entry.id === id);
-      const level = s.research[id] ?? 0;
-      if (!def || level >= def.max || s.originite < def.cost) return;
-      s.originite -= def.cost;
-      s.research = { ...s.research, [id]: level + 1 };
-      try {
-        localStorage.setItem("slotbound.research", JSON.stringify(s.research));
-        localStorage.setItem("slotbound.originite", String(s.originite));
-      } catch {
-        /* storage unavailable */
-      }
-      sfx.coin();
-      force();
-    },
-
-    togglePin: (id) => {
-      const unit = gref.current.units.find((u) => u.id === id);
-      if (!unit) return;
-      unit.pinned = !unit.pinned;
-      force();
-    },
-
-    setPaused: (paused) => {
-      if (gref.current.paused === paused) return;
-      gref.current.paused = paused;
-      force();
-    },
-
-    cycleSpeed: () => {
-      const s = gref.current;
-      s.speed = s.speed === 3 ? 1 : s.speed === 1 ? 2 : 3;
-      force();
-    },
-
-    useSupply: (kind) => {
-      const s = gref.current;
-      if (s.phase !== "prepare" || s.spinning) return;
-      if (kind === "gold" && !s.usedSupply) {
-        s.usedSupply = true;
-        s.gold += 80;
-        pushLog(s, "Supply pouch: +80 Gold.");
-      } else if (kind === "essence" && !s.usedTonic) {
-        s.usedTonic = true;
-        s.essence += 2;
-        pushLog(s, "Essence tonic: +2 Essence.");
-      } else return;
-      sfx.coin();
-      force();
-    },
-  }), []);
-
-  // load persisted progression
-  useEffect(() => {
-    try {
-      const r = localStorage.getItem("slotbound.research");
-      const o = localStorage.getItem("slotbound.originite");
-      if (r || o) {
-        const saved: Record<string, unknown> = r ? JSON.parse(r) : {};
-        const research: Record<string, number> = {};
-        for (const def of RESEARCH) {
-          const value = saved?.[def.id];
-          if (typeof value === "number" && Number.isFinite(value)) research[def.id] = Math.max(0, Math.min(def.max, Math.floor(value)));
+      chooseCore: (c) => {
+        const s = gref.current;
+        if (!s.coreOffer?.includes(c)) return;
+        s.cores.push(c);
+        s.coreOffer = null;
+        if (c.id === "weighted-faces") {
+          s.odds.advanced += 4;
+          s.odds.rare += 2.2;
+          s.odds.legendary += 0.5;
         }
-        gref.current = createRun(0, research, Math.max(0, parseInt(o ?? "0", 10) || 0));
-      }
-    } catch {
-      /* ignore */
-    }
-    force();
+        recomputeStats(s);
+        pushLog(s, `Relic claimed: ${c.name}.`);
+        sfx.win();
+        force();
+      },
+
+      buyItem: (item) => {
+        const s = gref.current;
+        if (s.phase !== "prepare" || s.essence < item.cost || !s.itemPool.includes(item)) return;
+        s.essence -= item.cost;
+        s.items.push(item);
+        s.itemPool = s.itemPool.filter((entry) => entry.id !== item.id);
+        if (item.id === "whetstone") s.atkMul += 0.12;
+        if (item.id === "ironhide") s.hpMul += 0.15;
+        if (item.id === "longscope") s.rangeAdd += 18;
+        if (item.id === "banner") { s.armyMax += 1; s.atkMul += 0.08; }
+        if (item.id === "loaded-die") s.oddsBonus += 3;
+        if (item.id === "heartstone") { s.baseMax += 1; s.baseHp = Math.min(s.baseMax, s.baseHp + 1); }
+        if (item.id === "war-drum") s.cdMul *= 0.88;
+        if (item.id === "spyglass") s.gold += 60;
+        recomputeStats(s);
+        pushLog(s, `Bought ${item.name}.`);
+        sfx.coin();
+        force();
+      },
+
+      rerollShop: () => {
+        const s = gref.current;
+        if (s.phase !== "prepare" || s.gold < 60) return;
+        s.gold -= 60;
+        refreshShop(s);
+        sfx.click();
+        force();
+      },
+
+      claimQuest: (id) => {
+        const s = gref.current;
+        const q = s.quests.find((x) => x.id === id);
+        if (!q || q.claimed || q.progress < q.target) return;
+        q.claimed = true;
+        if (id === "q-spin") s.gold += 120;
+        if (id === "q-absorb") { s.freeSpin = true; s.spinsLeft += 1; }
+        if (id === "q-wave") s.gold += 200;
+        sfx.coin();
+        force();
+      },
+
+      buyResearch: (id) => {
+        const s = gref.current;
+        const def = RESEARCH.find((entry) => entry.id === id);
+        const level = s.research[id] ?? 0;
+        if (!def || level >= def.max || s.gems < def.cost) return;
+        s.gems -= def.cost;
+        s.research = { ...s.research, [id]: level + 1 };
+        store("research", JSON.stringify(s.research));
+        store("gems", String(s.gems));
+        sfx.coin();
+        force();
+      },
+
+      togglePin: (id) => {
+        const unit = gref.current.units.find((u) => u.id === id);
+        if (!unit) return;
+        unit.pinned = !unit.pinned;
+        force();
+      },
+
+      setPaused: (paused) => {
+        if (gref.current.paused === paused) return;
+        gref.current.paused = paused;
+        force();
+      },
+
+      cycleSpeed: () => {
+        const s = gref.current;
+        s.speed = s.speed === 3 ? 1 : s.speed === 1 ? 2 : 3;
+        force();
+      },
+
+      useSupply: (kind) => {
+        const s = gref.current;
+        if (s.phase !== "prepare" || s.spinning) return;
+        if (kind === "gold" && !s.usedSupply) {
+          s.usedSupply = true;
+          s.gold += 80;
+          pushLog(s, "Gold pouch: +80 gold.");
+        } else if (kind === "essence" && !s.usedTonic) {
+          s.usedTonic = true;
+          s.essence += 2;
+          pushLog(s, "Dew flask: +2 dew.");
+        } else return;
+        sfx.coin();
+        force();
+      },
+    };
   }, []);
 
-  return { g, gref, actions, force };
-}
-
-/* ---- spin resolution (summon units from winning lines) ---- */
-
-function resolveSpin(s: GameState) {
-  const lines = evalLines(s.grid);
-  s.lastLines = lines.map((l) => PAYLINES.indexOf(l.line));
-  if (lines.length === 0) {
-    pushLog(s, "No matching line. Nudge a reel or spin again.");
-    return;
-  }
-
-  const jackpot = isJackpot(s.grid);
-  const intersecting = new Set<number>();
-  for (let i = 0; i < lines.length; i++) {
-    for (let j = i + 1; j < lines.length; j++) {
-      if (lines[i].cells.some((c) => lines[j].cells.includes(c))) {
-        intersecting.add(i);
-        intersecting.add(j);
-      }
-    }
-  }
-
-  const golden = s.cores.some((c) => c.id === "golden-lever");
-  const summoned: Unit[] = [];
-  lines.forEach((line, i) => {
-    if (s.units.length + summoned.length >= s.armyMax) return;
-    let rarity = rollRarity(s.odds, s.oddsBonus + (jackpot ? 25 : 0));
-    if (golden && intersecting.has(i)) {
-      const tiers: Rarity[] = ["normal", "advanced", "rare", "legendary", "prism"];
-      rarity = tiers[Math.min(tiers.indexOf(rarity) + 1, tiers.length - 1)];
-    }
-    const u = newUnit(line.cls, rarity, s);
-    summoned.push(u);
-  });
-
-  for (const u of summoned) s.units.push(u);
-  s.world.units = s.units;
-  layoutUnits(s);
-  s.lastSummons = summoned;
-
-  if (jackpot) {
-    s.world.shake = 1;
-    s.world.flash = 1;
-    s.world.banner = { text: "JACKPOT", sub: "ALL EIGHT LINES PAY", life: 3, color: "#F2B33D" };
-    s.essence += 2;
-    s.freeSpin = true;
-    s.spinsLeft += 1;
-    sfx.jackpot();
-    pushLog(s, "!!! JACKPOT !!! PRISM SUMMON");
-    const prism = summoned[summoned.length - 1];
-    if (prism) {
-      prism.rarity = "prism";
-      recomputeStats(s);
-    }
-  } else if (lines.length >= 5) {
-    s.essence += 2;
-    s.world.banner = { text: `${lines.length} LINES`, sub: "+2 ESSENCE", life: 2, color: "#6FC7D8" };
-    sfx.win();
-  } else {
-    s.world.shake = 0.35;
-    sfx.win();
-  }
-
-  const result = summoned.length ? summoned.map((u) => CLASSES[u.cls].name).join(", ") : "Army full";
-  const linesText = `${lines.length} winning ${lines.length === 1 ? "line" : "lines"}`;
-  if (!jackpot && lines.length < 5) {
-    s.world.banner = { text: result, sub: linesText, life: 1.8, color: "#f4dc9d" };
-  }
-  pushLog(s, `${linesText}: ${result}.`);
-
-  recomputeStats(s);
+  return { g, gref, actions };
 }
