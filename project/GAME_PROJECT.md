@@ -24,3 +24,10 @@ The pixel art resolution that should be used results in the entire game screen b
 animation frames of the same character or thing, or an animation can also be a pixelized animation effect like some pixels flashing white for example.
 
 The pixel art style consists of thick outlines. The outlines have a lighter shade on the top of the character or model and a darker shade on the bottom.
+
+# Inspirations of the game
+
+The game is inspired by:
+
+- Slotbound (found on Steam)
+- Die in the Dungeon (also found on Steam)
