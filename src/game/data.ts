@@ -423,14 +423,14 @@ export interface ItemDef {
 }
 
 export const ITEMS: ItemDef[] = [
-  { id: "whetstone", name: "Whetstone", icon: "icon_star", cost: 120, desc: "+12% ATK for every unit on the field." },
-  { id: "ironhide", name: "Ironhide Oil", icon: "icon_heart", cost: 120, desc: "+15% max HP for every unit on the field." },
-  { id: "longscope", name: "Longscope", icon: "icon_spark", cost: 160, desc: "+18 range for ranged units." },
-  { id: "banner", name: "War Banner", icon: "icon_scroll", cost: 200, desc: "+1 unit slot and +8% ATK to the whole army." },
-  { id: "loaded-die", name: "Loaded Die", icon: "icon_gem", cost: 220, desc: "+3% to all rarity rolls for the rest of the run." },
-  { id: "heartstone", name: "Heartstone", icon: "icon_heart", cost: 90, desc: "Restore 1 base HP and +20 base HP maximum." },
-  { id: "war-drum", name: "War Drum", icon: "icon_skull", cost: 180, desc: "Attack speed +12% for the whole army." },
-  { id: "spyglass", name: "Spyglass", icon: "icon_scroll", cost: 140, desc: "Reveal the next wave and gain 60 Gold." },
+  { id: "whetstone", name: "Whetstone", icon: "icon_crossed", cost: 3, desc: "+12% ATK for every unit on the field." },
+  { id: "ironhide", name: "Ironhide Oil", icon: "icon_potion", cost: 2, desc: "+15% max HP for every unit on the field." },
+  { id: "longscope", name: "Longscope", icon: "icon_spark", cost: 3, desc: "+18 range for ranged units." },
+  { id: "banner", name: "War Banner", icon: "icon_flag", cost: 4, desc: "+1 unit slot and +8% ATK to the whole army." },
+  { id: "loaded-die", name: "Loaded Die", icon: "icon_gem", cost: 5, desc: "+3% to all rarity rolls for the rest of the run." },
+  { id: "heartstone", name: "Heartstone", icon: "icon_heart", cost: 2, desc: "Restore 1 gate life and increase the maximum by 1." },
+  { id: "war-drum", name: "War Drum", icon: "icon_skull", cost: 4, desc: "Attack speed +12% for the whole army." },
+  { id: "spyglass", name: "Spyglass", icon: "icon_scroll", cost: 2, desc: "Gain 60 Gold immediately." },
 ];
 
 /* ---------------- stages ---------------- */
@@ -438,61 +438,23 @@ export const ITEMS: ItemDef[] = [
 export interface StageDef {
   id: string;
   name: string;
-  sub: string;
-  wall: string;
-  wall2: string;
-  floor: string;
-  floorDark: string;
-  accent: string;
-  fog: string;
+  map: "forest" | "cave" | "astral" | "canyon" | "ruins" | "space";
+  bosses: [string, string, string];
+  waves: number;
 }
 
 export const STAGES: StageDef[] = [
-  {
-    id: "deep-cave",
-    name: "THE DEEP CAVE",
-    sub: "STAGE 1 · EASY",
-    wall: "#1B1613",
-    wall2: "#2B2320",
-    floor: "#4A3B33",
-    floorDark: "#241C19",
-    accent: "#8A5F1B",
-    fog: "#3A7E8C",
-  },
-  {
-    id: "verdant-ruin",
-    name: "VERDANT RUIN",
-    sub: "STAGE 2 · NORMAL",
-    wall: "#131A15",
-    wall2: "#22322A",
-    floor: "#2F6B47",
-    floorDark: "#16221A",
-    accent: "#4E9E6A",
-    fog: "#6FC7D8",
-  },
-  {
-    id: "crimson-hell",
-    name: "CRIMSON HELL",
-    sub: "STAGE 3 · HARD",
-    wall: "#1E0F0D",
-    wall2: "#3A1611",
-    floor: "#7A241C",
-    floorDark: "#2A1010",
-    accent: "#E2705C",
-    fog: "#B23A2E",
-  },
-  {
-    id: "astral-spire",
-    name: "ASTRAL SPIRE",
-    sub: "STAGE 4 · HARD",
-    wall: "#12142A",
-    wall2: "#22254A",
-    floor: "#4A3480",
-    floorDark: "#12142A",
-    accent: "#7B57C4",
-    fog: "#6FC7D8",
-  },
+  { id: "open-forest", name: "Open Forest", map: "forest", bosses: ["Grimwolf", "Howl", "Orc Arch Shaman"], waves: 30 },
+  { id: "deep-cave", name: "Deep Cave", map: "cave", bosses: ["Beholder", "Venom Maw", "Cave Basilisk"], waves: 30 },
+  { id: "wasteland", name: "Wasteland", map: "canyon", bosses: ["Dunefang", "Bloodtail", "Wasteland Piper"], waves: 30 },
+  { id: "lost-ruins", name: "Lost Ruins", map: "ruins", bosses: ["Dragonkin Shaman", "Spine Tyrant", "Razorscale"], waves: 30 },
+  { id: "crimson-hell", name: "Crimson Hell", map: "astral", bosses: ["Dark Lord", "Skeleton Dragon", "Doom Dragon"], waves: 30 },
+  { id: "split-space", name: "Split Space", map: "space", bosses: ["Twin Star Lords", "Star Judge", "Cosmic Sovereign"], waves: 30 },
 ];
+
+export function bossName(stage: StageDef, wave: number) {
+  return stage.bosses[Math.max(0, Math.floor(wave / 10) - 1) % stage.bosses.length];
+}
 
 /* ---------------- research (meta progression) ---------------- */
 
