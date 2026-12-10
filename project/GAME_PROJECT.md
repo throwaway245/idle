@@ -27,6 +27,8 @@ animation frames of the same character or thing, or an animation can also be a p
 
 The pixel art style consists of thick outlines. The outlines have a lighter shade on the top of the character or model and a darker shade on the bottom.
 
+All the characters, heroes and monsters/enemies have a lot of charm and emotions in their design.
+
 # Inspirations of the game
 
 The game is inspired by:
